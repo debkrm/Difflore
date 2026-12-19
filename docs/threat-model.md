@@ -53,16 +53,21 @@ Permitted in `/ask`, `/fix` (proposal mode), `/docs` (discovery phase), and `/pr
 
 All read-only tool invocations emit structured execution records (`request_id`, `tool_name`, `duration_ms`, `outcome`, truncated/redacted parameters) and return structured errors on validation failure or timeout.
 
-### 3.2 Mutating & Side-Effecting Tools (Explicit Approval + Audit Required)
+### 3.2 Workspace-Scoped Inspection Tool (Milestone 6 Change Workflow)
 
-All mutating and external side-effect tools are **disabled in `/ask` and `/fix` proposal mode**. They are available only inside an isolated per-task workspace in `/pr` and `/docs` delivery workflows (Milestone 6+), and **every mutating/side-effect action requires explicit user approval and mandatory audit logging**:
+| Tool | Action Class | Approval & Audit Rule | Isolation & Execution Guardrails |
+| --- | --- | --- | --- |
+| `git_diff` | Read-only workspace inspection (M06) | No mutation approval required (read-only on isolated task workspace); scoped to the active `/pr` or `/docs` task and audit-logged with execution metadata. | Runs `git diff` strictly inside the isolated task workspace root; capped output size; diff artifacts persisted to mounted volume. |
+
+### 3.3 Mutating & Side-Effecting Tools (Explicit Approval + Audit Required)
+
+All mutating and external side-effect tools are **disabled in `/ask` and `/fix` proposal mode**. They are available only inside an isolated per-task workspace in `/pr` and `/docs` delivery workflows (Milestone 6+), and **every tool in this table requires explicit user approval and mandatory audit logging**:
 
 | Tool | Action Class | Approval Rule | Isolation & Execution Guardrails |
 | --- | --- | --- | --- |
 | `write_file` | Mutating (filesystem) | **Explicit Approval Required** (per-action or approved action bundle tied to exact target paths & content/plan). | Restricted to isolated task workspace root; blocks `.git/`, `.env*`, and symlinks escaping workspace; max file size cap. |
 | `apply_patch` | Mutating (filesystem) | **Explicit Approval Required** (bound to hash of exact unified diff previewed to user). | Static diff validation before apply; target paths verified inside isolated task workspace; fails atomically if patch does not apply cleanly. |
 | `run_tests` | Side-effecting (process execution) | **Explicit Approval Required** (bound to allowlisted test command and target). | Runs only allowlisted test binaries (e.g., `pytest`, `npm test`/`vitest`/`jest` without shell interpolation); isolated workspace CWD; hard timeout (e.g., <= 120s), memory/CPU caps, and restricted/no outbound network. |
-| `git_diff` | Workspace inspection (M06 change workflow) | Scoped to isolated task workspace (no external side effect; logged alongside change workflow). | Read-only `git diff` inside isolated task workspace; capped output size; artifacts persisted to mounted volume. |
 | `create_branch` | Mutating (local Git ref) | **Explicit Approval Required** (part of approved `/pr` or `/docs` change bundle). | Creates only a new task branch (`difflore/<task-id>-*`) from pinned base commit; never overwrites or force-moves existing/base branches. |
 | `git_commit` | Mutating (local Git history) | **Explicit Approval Required** (only after approved patch & passing/accepted test state). | Commits only staged changes inside the isolated task branch; never commits to `main`/base branch; blocks commits containing detected secrets. |
 | `open_pull_request` | External side effect (GitHub API) | **Explicit Approval Required** (explicit confirmation before pushing branch and opening GitHub PR). | Pushes only the isolated task branch to origin; opens PR targeting configured `base_branch`; records PR URL, commit SHA, and rollback instructions. |

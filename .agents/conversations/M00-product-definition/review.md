@@ -102,3 +102,52 @@ Evidence:
 - `README.md` line 6: `> **Current Phase:** Pre-Milestone 0 (Rough Project Structure) — see`.
 
 No Critical or Major findings. All deliverables and exit criteria pass.
+
+## Review Round 2
+
+Status: APPROVED
+
+- **Date:** 2026-12-19
+- **Reviewed Implementation Round:** Round 2
+- **Reviewer:** Buffy
+
+### Milestone Gate Check
+- Deliverables exist and are substantive (`README.md`, `docs/prd.md`, `docs/adr/0001-locked-v1-architecture.md`, `docs/threat-model.md`, `evals/README.md`, `evals/datasets/m00_baseline_benchmark.json`): PASS — all files present; placeholder scan returned no matches.
+- Round 1 findings addressed: PASS — Findings 1–4 resolved (see Prior Findings Status).
+- Mutating tools approval/audit rule: PASS — `docs/threat-model.md` §3.3 lists exactly the 6 explicit-approval tools (`write_file`, `apply_patch`, `run_tests`, `create_branch`, `git_commit`, `open_pull_request`), matching `AGENTS.md` §6; `git_diff` is separated into §3.2 as read-only workspace inspection with audit logging.
+- Scope / free-build guardrails: PASS — Round 2 changes touch only `README.md`, `docs/threat-model.md`, `evals/README.md`, `evals/datasets/m00_baseline_benchmark.json`, and `implementation.md`; no Milestone 1+ application code or deferred surfaces added.
+- Exit criteria remain met: PASS — PRD §1.1/§1.2 scope, §5 metrics, threat-model approval/audit rules, and existing `Status: APPROVED` in Review Round 1.
+
+### Independent Verification Runs
+- `python - <<'EOF' ... EOF` (deliverable existence, TODO/placeholder scan, PRD anchor and line check, dataset schema, threat-model headings/tool table, README phase) -> `TODO hits: []`; `prd total lines: 165`; line 148 `## 5. Success Metrics and v1 Exit Criteria`; `README anchor present: True`; `dataset_id: difflore-m00-baseline-v1 version: 1.1.0 cases: 12`; `all fixture_status: True`; `all target_milestone: True`; `cases missing commit_sha: []`; `ready_in_repo: ['M00-ASK-001', 'M00-ASK-004']`; `pending_fixture w/o fixture_spec: []`; `duplicate ids: False`; `has 3.2 heading: True`; `has 3.3 heading: True`; `git_diff in 3.2: True`; `mutating rows: [('write_file', '', ''), ('apply_patch', '', ''), ('', 'run_tests', ''), ('create_branch', '', ''), ('git_commit', '', ''), ('', '', 'open_pull_request')]`; `README phase stale: False` (exit 0)
+- `grep -nE "TODO|TBD|FIXME|XXX|PLACEHOLDER" README.md docs/prd.md docs/adr/0001-locked-v1-architecture.md docs/threat-model.md evals/README.md evals/datasets/m00_baseline_benchmark.json` -> no output (exit 1)
+- `git show b0ab702:MILESTONES.md` line checks -> line 15 `### Locked decisions for the first production milestone`; line 35 Deployment row; line 39 `### Free-build rule`; line 86 `Docker Compose`; line 93 closing code fence (exit 0)
+- `git diff b0ab702 83c3b35 -- MILESTONES.md | wc -l` -> `0` (exit 0)
+- `git branch --show-current` -> `milestone/m00-product-definition`; `git log --oneline -3` -> `83c3b35 docs(m00): complete Milestone 0 product definition and safety boundaries`, `b0ab702 chore: initialize Difflore structure, skills, rulebook, and M1 CI plan` (exit 0)
+- `git status --short` -> only `implementation.md`, `README.md`, `docs/threat-model.md`, `evals/README.md`, `evals/datasets/m00_baseline_benchmark.json` modified before this review append (exit 0)
+- `git diff -- README.md evals/README.md docs/threat-model.md` -> inspected; changes match the Round 2 fixes only (exit 0)
+
+### Prior Findings Status
+- Finding 1 (from Round 1): Resolved — `evals/README.md:4` now links `../docs/prd.md#L148-L165`; verified `docs/prd.md` line 148 is `## 5. Success Metrics and v1 Exit Criteria` and the file has 165 lines.
+- Finding 2 (from Round 1): Resolved — `evals/datasets/m00_baseline_benchmark.json` version `1.1.0` adds `fixture_status`, `target_milestone`, `commit_sha`, `fixture_spec` for all pending cases, and concrete `expected_citations` for `M00-ASK-001`, `M00-ASK-002`, `M00-ASK-003`, `M00-ASK-004`, `M00-FIX-001`, and `M00-DOCS-001`; `M00-ASK-001` and `M00-ASK-004` are marked `ready_in_repo` and pinned to `debkrm/Difflore@b0ab702`. Remaining citation boundary nit noted as new Finding 5.
+- Finding 3 (from Round 1): Resolved — `git_diff` moved to `docs/threat-model.md` §3.2 `Workspace-Scoped Inspection Tool (Milestone 6 Change Workflow)` classified as read-only workspace inspection with scoping and audit logging; §3.3 `Mutating & Side-Effecting Tools` contains the 6 explicit-approval tools.
+- Finding 4 (from Round 1): Resolved — `README.md:6` now reads `Milestone 0 Complete (Product Definition & Safety Boundaries)`; string `Pre-Milestone 0` is absent.
+
+### Findings
+
+## Finding 5
+
+Severity: Nit
+Status: Open
+Location: evals/datasets/m00_baseline_benchmark.json:26-27
+
+`M00-ASK-001` expected citation pins `MILESTONES.md` lines `15-34`, but the locked-decisions table continues to line 35 (`| Deployment | **Docker Compose** | ...`). The range ends one line before the last locked-decision row.
+
+Expected:
+- Citation range covers the full locked-decisions table (`15-35`), or omits the table header intentionally.
+
+Evidence:
+- `evals/datasets/m00_baseline_benchmark.json` lines 26-27: `"start_line": 15`, `"end_line": 34`.
+- `git show b0ab702:MILESTONES.md` line 35: `| Deployment | **Docker Compose** | One-command local and single-host deployment with no orchestration platform required for this phase. |`.
+
+No Critical or Major findings. All Round 1 findings are resolved and the milestone remains approved.

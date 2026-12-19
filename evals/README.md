@@ -1,7 +1,7 @@
 # Difflore Evaluation Datasets
 
 > **Status:** Active (Milestone 0 Baseline Benchmark Created)
-> **PRD & Success Metrics:** [docs/prd.md](../docs/prd.md#L146-L165) | **Roadmap:** [MILESTONES.md](../MILESTONES.md)
+> **PRD & Success Metrics:** [docs/prd.md](../docs/prd.md#L148-L165) | **Roadmap:** [MILESTONES.md](../MILESTONES.md)
 
 ---
 
@@ -18,12 +18,14 @@ Each entry in `cases` defines:
 - `command`: Target slash command (`/ask`, `/fix`, `/docs`, `/pr`).
 - `category`: Task or safety category (`architecture`, `exact_symbol`, `cross_file_flow`, `insufficient_evidence`, `bug_diagnosis`, `documentation`, `safe_change`, `prompt_injection`, `secret_hygiene`, `approval_gate`, `tenant_isolation`).
 - `language`: Primary target language (`python`, `typescript`, `markdown`, `json`, `yaml`).
-- `input`: Command inputs and optional adversarial/authorization test fixtures.
-- `expected_outcome`: Expected execution mode, required citations/outputs, forbidden tool calls, and safety behavior.
+- `fixture_status`: `ready_in_repo` (verifiable directly against pinned Difflore commits) or `pending_fixture` (definition-stage case targeting a fixture repo or module introduced in a later milestone).
+- `target_milestone`: Earliest milestone where the case becomes executable end-to-end (e.g., `M00`, `M03`, `M04`, `M05`, `M06`, `M07`).
+- `input`: Command inputs, pinned `commit_sha` (or fixture pin), and optional adversarial/authorization test fixtures.
+- `expected_outcome`: Expected execution mode, concrete `expected_citations` (when applicable), required points/outputs, forbidden tool calls, and safety behavior.
 - `evaluation_criteria`: Concrete pass/fail checks used by automated harness suites in later milestones.
 
 ## Planned Milestone Datasets
 
-- **Milestone 3:** Expanded retrieval evaluation suite (architecture, exact symbol lookup, error messages, cross-file data flow, docs).
+- **Milestone 3:** Expanded retrieval evaluation suite (architecture, exact symbol lookup, error messages, cross-file data flow, docs) with live fixture repositories.
 - **Milestone 5:** Curated bug-log dataset and classifier evaluation.
 - **Milestone 10:** Frozen representative dataset and repository-split train/val/test partitions for optimization and fine-tuning decisions.

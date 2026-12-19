@@ -3,7 +3,7 @@
 Repository-aware AI engineering assistant combining code-aware hybrid RAG,
 approval-gated agent tools, and MCP integration.
 
-> **Current Phase:** Pre-Milestone 0 (Rough Project Structure) — see
+> **Current Phase:** Milestone 0 Complete (Product Definition & Safety Boundaries) — see
 > [MILESTONES.md](./MILESTONES.md) for the full roadmap and
 > [AGENTS.md](./AGENTS.md) for agent behavioral and workflow rules.
 
