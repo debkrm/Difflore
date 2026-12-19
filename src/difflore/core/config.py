@@ -1,0 +1,83 @@
+"""Application configuration management for Difflore."""
+
+from functools import lru_cache
+from pathlib import Path
+
+from pydantic import Field, SecretStr, field_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    """Runtime settings loaded from environment variables and optional `.env` file."""
+
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+        case_sensitive=False,
+    )
+
+    # Application
+    difflore_env: str = Field(default="development")
+    difflore_log_level: str = Field(default="INFO")
+    difflore_api_host: str = Field(default="0.0.0.0")
+    difflore_api_port: int = Field(default=8000, ge=1, le=65535)
+    difflore_version: str = Field(default="0.1.0")
+    difflore_readiness_timeout_seconds: float = Field(default=2.0, gt=0.0)
+
+    # PostgreSQL
+    database_url: str = Field(
+        default="postgresql+psycopg://difflore:difflore@postgres:5432/difflore"
+    )
+
+    # Redis & RQ Worker
+    redis_url: str = Field(default="redis://redis:6379/0")
+    rq_queue_name: str = Field(default="difflore-default")
+    rate_limit_requests_per_minute: int = Field(default=120, ge=1)
+    rate_limit_window_seconds: int = Field(default=60, ge=1)
+
+    # Qdrant Vector & BM25 Store
+    qdrant_url: str = Field(default="http://qdrant:6333")
+
+    # LLM & Embedding Adapters (free-build local defaults)
+    llm_provider: str = Field(default="ollama")
+    ollama_base_url: str = Field(default="http://host.docker.internal:11434")
+    ollama_model: str = Field(default="llama3.1:8b")
+    embedding_provider: str = Field(default="sentence_transformers")
+    embedding_model: str = Field(default="BAAI/bge-small-en-v1.5")
+
+    # Optional Hosted LLM Credentials
+    openai_api_key: SecretStr | None = Field(default=None)
+    anthropic_api_key: SecretStr | None = Field(default=None)
+
+    # Discord Gateway Bot
+    discord_bot_token: SecretStr | None = Field(default=None)
+    discord_application_id: str | None = Field(default=None)
+
+    # GitHub Integration
+    github_token: SecretStr | None = Field(default=None)
+    github_webhook_secret: SecretStr | None = Field(default=None)
+
+    # Local Mounted Artifact Volume
+    artifact_storage_path: Path = Field(default=Path("./artifacts"))
+
+    @field_validator(
+        "openai_api_key",
+        "anthropic_api_key",
+        "discord_bot_token",
+        "discord_application_id",
+        "github_token",
+        "github_webhook_secret",
+        mode="before",
+    )
+    @classmethod
+    def _empty_string_to_none(cls, value: object) -> object:
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
+
+
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    """Return cached application settings instance."""
+    return Settings()
