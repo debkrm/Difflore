@@ -61,6 +61,13 @@ class Settings(BaseSettings):
     # Local Mounted Artifact Volume
     artifact_storage_path: Path = Field(default=Path("./artifacts"))
 
+    # Repository Ingestion & Chunking (Milestone 2)
+    ingestion_max_file_size_bytes: int = Field(default=512_000, ge=1024)
+    ingestion_clone_timeout_seconds: int = Field(default=120, ge=5)
+    ingestion_fallback_chunk_lines: int = Field(default=120, ge=10)
+    ingestion_fallback_overlap_lines: int = Field(default=20, ge=0)
+    ingestion_allow_local_clone: bool = Field(default=False)
+
     @field_validator(
         "openai_api_key",
         "anthropic_api_key",

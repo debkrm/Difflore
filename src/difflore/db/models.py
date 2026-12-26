@@ -229,6 +229,7 @@ class IndexingJob(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     attempts: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     max_retries: Mapped[int] = mapped_column(Integer, default=3, nullable=False)
     payload_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+    progress_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
     result_json: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
     artifact_ref: Mapped[str | None] = mapped_column(String(512), nullable=True)
@@ -316,3 +317,105 @@ class AuditEvent(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     outcome: Mapped[str] = mapped_column(String(32), nullable=False)
     artifact_refs: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
     duration_ms: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+
+
+class IndexedFile(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """Ingestion state and content hash for a single repository file on a branch."""
+
+    __tablename__ = "indexed_files"
+    __table_args__ = (UniqueConstraint("repository_id", "branch_id", "file_path"),)
+
+    repository_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("repositories.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    branch_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("branches.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    commit_sha: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    file_path: Mapped[str] = mapped_column(String(1024), nullable=False)
+    content_sha256: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    language: Mapped[str] = mapped_column(String(32), nullable=False)
+    size_bytes: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    line_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    status: Mapped[str] = mapped_column(String(32), default="indexed", nullable=False, index=True)
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    chunk_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+
+    chunks: Mapped[list[CodeChunk]] = relationship(
+        back_populates="indexed_file",
+        cascade="all, delete-orphan",
+    )
+
+
+class CodeChunk(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """Semantic or fallback code/documentation chunk with source traceability."""
+
+    __tablename__ = "code_chunks"
+    __table_args__ = (
+        UniqueConstraint("repository_id", "branch_id", "commit_sha", "file_path", "chunk_index"),
+    )
+
+    indexed_file_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("indexed_files.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    repository_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("repositories.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    branch_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("branches.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    commit_sha: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    file_path: Mapped[str] = mapped_column(String(1024), nullable=False, index=True)
+    chunk_index: Mapped[int] = mapped_column(Integer, nullable=False)
+    symbol_name: Mapped[str] = mapped_column(String(256), nullable=False)
+    symbol_type: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    language: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    start_line: Mapped[int] = mapped_column(Integer, nullable=False)
+    end_line: Mapped[int] = mapped_column(Integer, nullable=False)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    content_sha256: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    imports_json: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
+    related_symbols_json: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
+    parent_chunk_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("code_chunks.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    metadata_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+
+    indexed_file: Mapped[IndexedFile] = relationship(back_populates="chunks")
+
+
+class IndexingProgressEvent(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """Persisted progress events emitted during repository indexing jobs."""
+
+    __tablename__ = "indexing_progress_events"
+
+    job_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("indexing_jobs.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    stage: Mapped[str] = mapped_column(String(64), nullable=False)
+    message: Mapped[str] = mapped_column(Text, nullable=False)
+    processed_files: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    total_files: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    chunks_created: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    failed_files: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    metadata_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)

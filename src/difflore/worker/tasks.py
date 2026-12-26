@@ -19,6 +19,7 @@ from difflore.core.redis_client import DistributedLock, get_redis_client
 from difflore.db.base import utc_now
 from difflore.db.models import IndexingJob, JobStatus
 from difflore.db.session import get_session_factory
+from difflore.rag.indexer import RepositoryIndexer
 from difflore.storage.base import ArtifactStorage
 from difflore.storage.local import LocalArtifactStorage
 
@@ -81,7 +82,7 @@ def execute_job(
                 session.commit()
 
                 try:
-                    result, artifact_ref = _run_job_handler(job, resolved_storage)
+                    result, artifact_ref = _run_job_handler(job, resolved_storage, session=session)
                     session.refresh(job)
                     if job.status == JobStatus.CANCELLED.value:
                         logger.info("Job cancelled during execution", extra={"job_id": job_id})
@@ -108,10 +109,35 @@ def execute_job(
             active_redis.close()
 
 
-def _run_job_handler(job: IndexingJob, storage: ArtifactStorage) -> tuple[dict[str, Any], str]:
+def _run_job_handler(
+    job: IndexingJob,
+    storage: ArtifactStorage,
+    *,
+    session: Session | None = None,
+) -> tuple[dict[str, Any], str]:
     payload = job.payload_json or {}
+    if job.job_type in {"repo_index", "repo_reindex"}:
+        if session is None:
+            raise RuntimeError("Database session is required for repository indexing jobs")
+        if job.repository_id is None:
+            raise ValueError("repository_id is required for repository indexing jobs")
+        clone_url = str(payload.get("clone_url", "")).strip()
+        if not clone_url:
+            raise ValueError("payload.clone_url is required for repository indexing jobs")
+        mode = "full" if job.job_type == "repo_reindex" else str(payload.get("mode", "incremental"))
+        indexer = RepositoryIndexer(session, storage)
+        summary, artifact_ref = indexer.index_repository(
+            repository_id=job.repository_id,
+            clone_url=clone_url,
+            branch_name=payload.get("branch"),
+            commit_sha=payload.get("commit_sha"),
+            mode=mode,
+            job=job,
+        )
+        return summary, artifact_ref or f"jobs/{job.id}/index_report.json"
+
     if job.job_type != "sample":
-        raise ValueError(f"Unsupported job_type for Milestone 1: {job.job_type}")
+        raise ValueError(f"Unsupported job_type: {job.job_type}")
 
     fail_until = int(payload.get("fail_until_attempt", 1))
     if payload.get("simulate_failure") and job.attempts <= fail_until:

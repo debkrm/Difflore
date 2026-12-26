@@ -31,6 +31,35 @@ approval-gated agent tools, and MCP integration.
      -d '{"job_type": "sample", "payload": {"message": "hello difflore"}}'
    ```
 
+## Repository Ingestion & Chunking (Milestone 2)
+
+Register a repository, trigger incremental or full indexing, and inspect status, progress events, or chunks:
+
+```bash
+# 1. Register a repository
+curl -X POST http://localhost:8000/api/v1/repositories \
+  -H "Content-Type: application/json" \
+  -d '{"owner": "debkrm", "name": "Difflore", "default_branch": "main"}'
+
+# 2. Trigger incremental (mode=incremental -> repo_index) or full re-index (mode=full -> repo_reindex)
+curl -X POST http://localhost:8000/api/v1/repositories/<REPO_ID>/index \
+  -H "Content-Type: application/json" \
+  -d '{"clone_url": "https://github.com/debkrm/Difflore.git", "branch": "main", "mode": "incremental"}'
+
+# 3. Check indexing status, progress events (JSON or SSE), and chunks
+curl http://localhost:8000/api/v1/repositories/<REPO_ID>/indexing-status
+curl http://localhost:8000/api/v1/jobs/<JOB_ID>/events
+curl http://localhost:8000/api/v1/jobs/<JOB_ID>/events?stream=true
+curl http://localhost:8000/api/v1/repositories/<REPO_ID>/chunks
+```
+
+Run incremental or full re-indexing directly via the CLI:
+
+```bash
+python -m difflore.rag.cli index --repository-id <REPO_ID> --clone-url https://github.com/debkrm/Difflore.git --branch main
+python -m difflore.rag.cli reindex --repository-id <REPO_ID> --clone-url https://github.com/debkrm/Difflore.git --branch main
+```
+
 ## Local Development & Testing
 
 ```bash
