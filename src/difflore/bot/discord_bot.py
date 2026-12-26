@@ -54,6 +54,67 @@ def build_ask_command_definition() -> dict[str, Any]:
     }
 
 
+def build_fix_command_definition() -> dict[str, Any]:
+    """Return Discord slash command schema for `/fix` (proposal mode)."""
+    return {
+        "name": "fix",
+        "description": "Diagnose a failure and propose a reviewable patch (proposal-only).",
+        "type": 1,
+        "options": [
+            {
+                "name": "error_input",
+                "description": "Stack trace, failing test output, or error log",
+                "type": 3,
+                "required": True,
+            },
+            {
+                "name": "repository",
+                "description": "Target repository (owner/name)",
+                "type": 3,
+                "required": False,
+            },
+            {
+                "name": "branch",
+                "description": "Target branch name",
+                "type": 3,
+                "required": False,
+            },
+            {
+                "name": "test_target",
+                "description": "Specific test file or test case to focus on",
+                "type": 3,
+                "required": False,
+            },
+        ],
+    }
+
+
+def format_discord_fix_reply(payload: dict[str, Any]) -> str:
+    """Format an `/api/v1/fix` response within Discord's 2000-char message limit."""
+    repo = payload.get("repository", "")
+    branch = payload.get("branch", "")
+    commit = str(payload.get("commit_sha") or "HEAD")[:8]
+    cat_label = payload.get("bug_category_label", "unknown/needs investigation")
+    clf_conf = payload.get("classifier_confidence", 0.0)
+    root_cause = str(payload.get("root_cause") or "").strip()
+    diff = str(payload.get("proposed_diff") or "").strip()
+    test_plan = payload.get("test_plan") or []
+
+    header = (
+        f"**`{repo}@{commit}` (`{branch}`) — `/fix` Proposal**\n"
+        f"**Category:** `{cat_label}` (confidence: `{clf_conf}`)\n"
+    )
+    plan_text = (
+        "\n**Test Plan:**\n" + "\n".join(f"- {step}" for step in test_plan[:3]) if test_plan else ""
+    )
+    diff_block = f"\n```diff\n{diff[:700]}\n```" if diff else ""
+    footer = f"{diff_block}{plan_text}"
+    max_body = DISCORD_MESSAGE_LIMIT - len(header) - len(footer) - 20
+    if len(root_cause) > max_body:
+        root_cause = root_cause[: max(50, max_body)] + "..."
+    return f"{header}{root_cause}{footer}"[:DISCORD_MESSAGE_LIMIT]
+
+
 def format_discord_ask_reply(payload: dict[str, Any]) -> str:
     """Format an `/api/v1/ask` JSON response within Discord's 2000-char message limit."""
     answer = str(payload.get("answer") or "No answer generated.").strip()
@@ -124,9 +185,9 @@ class DiscordAskBot:
         return {"Authorization": f"Bot {self._token}", "Content-Type": "application/json"}
 
     def register_commands(self) -> dict[str, Any]:
-        """Register `/ask` global slash command with Discord."""
+        """Register `/ask` and `/fix` global slash commands with Discord."""
         url = f"{DISCORD_API_BASE}/applications/{self._app_id}/commands"
-        cmd_payload = [build_ask_command_definition()]
+        cmd_payload = [build_ask_command_definition(), build_fix_command_definition()]
         if self._discord_client is not None:
             resp = self._discord_client.put(url, json=cmd_payload, headers=self._discord_headers())
         else:
@@ -136,16 +197,47 @@ class DiscordAskBot:
         return {"registered": len(cmd_payload)}
 
     def handle_interaction(self, interaction: dict[str, Any]) -> str:
-        """Process a Discord INTERACTION_CREATE payload for `/ask` and send followup."""
+        """Process a Discord INTERACTION_CREATE payload for `/ask` or `/fix`."""
         interaction_id = str(interaction.get("id") or "")
         interaction_token = str(interaction.get("token") or "")
         data = interaction.get("data") or {}
-        if data.get("name") != "ask":
+        cmd_name = data.get("name")
+        if cmd_name not in {"ask", "fix"}:
             return ""
 
         # 1. Acknowledge immediately with deferred channel message (type=5)
         ack_url = f"{DISCORD_API_BASE}/interactions/{interaction_id}/{interaction_token}/callback"
         self._post_discord(ack_url, {"type": 5})
+
+        if cmd_name == "fix":
+            options_map = {
+                str(opt["name"]): str(opt["value"])
+                for opt in (data.get("options") or [])
+                if isinstance(opt, dict) and "name" in opt and "value" in opt
+            }
+            member_user = (interaction.get("member") or {}).get("user") or {}
+            direct_user = interaction.get("user") or {}
+            user_obj = member_user or direct_user
+            fix_body: dict[str, Any] = {
+                "error_input": options_map.get("error_input", ""),
+                "user_external_id": f"discord:{user_obj.get('id') or 'anonymous'}",
+            }
+            if options_map.get("repository"):
+                fix_body["repository"] = options_map["repository"]
+            if options_map.get("branch"):
+                fix_body["branch"] = options_map["branch"]
+            if options_map.get("test_target"):
+                fix_body["test_target"] = options_map["test_target"]
+            try:
+                api_resp = self._post_api("/api/v1/fix", fix_body)
+                content = format_discord_fix_reply(api_resp)
+            except Exception as exc:  # noqa: BLE001
+                content = f"Failed to process `/fix`: {exc}"[:DISCORD_MESSAGE_LIMIT]
+            edit_url = (
+                f"{DISCORD_API_BASE}/webhooks/{self._app_id}/{interaction_token}/messages/@original"
+            )
+            self._patch_discord(edit_url, {"content": content})
+            return content
 
         opts = extract_ask_options(interaction)
         ask_body: dict[str, Any] = {

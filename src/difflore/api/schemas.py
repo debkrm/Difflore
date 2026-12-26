@@ -295,3 +295,44 @@ class ConversationMessageResponse(BaseModel):
     content: str
     metadata_json: dict[str, Any]
     created_at: datetime
+
+
+class FixRequest(BaseModel):
+    """Request body for `POST /api/v1/fix` (proposal mode)."""
+
+    error_input: str = Field(min_length=1, max_length=16000)
+    workspace_id: uuid.UUID | None = None
+    repository_id: uuid.UUID | None = None
+    repository: str | None = Field(default=None, max_length=256)
+    branch: str | None = Field(default=None, max_length=256)
+    test_target: str | None = Field(default=None, max_length=512)
+    user_id: uuid.UUID | None = None
+    user_external_id: str | None = Field(default=None, max_length=128)
+
+
+class FixResponse(BaseModel):
+    """Structured proposal-mode diagnosis response from `POST /api/v1/fix`."""
+
+    request_id: str
+    workspace_id: uuid.UUID
+    repository_id: uuid.UUID
+    repository: str
+    branch: str
+    commit_sha: str | None = None
+    status: Literal["diagnosed", "insufficient_evidence"]
+    bug_category: str
+    bug_category_label: str
+    classifier_confidence: float
+    evidence_signals: list[str]
+    root_cause: str
+    diagnosis_confidence: Literal["high", "medium", "low"]
+    citations: list[ChunkCitationResponse]
+    proposed_diff: str | None = None
+    patch_valid: bool
+    patch_validation_errors: list[str]
+    touched_files: list[str]
+    diff_sha256: str
+    artifact_ref: str | None = None
+    selected_tests: list[str]
+    test_plan: list[str]
+    missing_evidence: list[str]

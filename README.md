@@ -90,6 +90,18 @@ difflore-bot
 # or: python -m difflore.bot.discord_bot
 ```
 
+## Bug Diagnosis & `/fix` Proposal Mode (Milestone 5)
+
+Diagnose a failure log or stack trace and generate a statically validated unified diff proposal (without modifying the repository):
+
+```bash
+curl -X POST http://localhost:8000/api/v1/fix \
+  -H "Content-Type: application/json" \
+  -d '{"error_input": "AssertionError: expected 12, got 7", "repository": "debkrm/Difflore"}'
+```
+
+The Discord bot also registers `/fix` (`error_input`, optional `repository`, `branch`, `test_target`), returning the bug category, confidence, root cause, proposed diff preview, and targeted test plan.
+
 ## Local Development & Testing
 
 ```bash

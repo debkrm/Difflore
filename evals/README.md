@@ -10,6 +10,8 @@
 | File | Milestone | Coverage |
 | --- | --- | --- |
 | [datasets/m00_baseline_benchmark.json](./datasets/m00_baseline_benchmark.json) | Milestone 0 (`M00`) | 12 baseline evaluation cases across `/ask`, `/fix`, `/docs`, `/pr`, and safety boundaries (prompt injection, secret redaction, approval gate denial, tenant isolation). |
+| [datasets/m05_bug_logs.json](./datasets/m05_bug_logs.json) | Milestone 5 (`M05`) | 16 labeled failure logs across all 7 bug categories plus `unknown` abstention (tuning/baseline set). |
+| [datasets/m05_bug_logs_holdout.json](./datasets/m05_bug_logs_holdout.json) | Milestone 5 (`M05`) | 8 unseen held-out failure logs across all 7 bug categories plus `unknown` abstention. |
 
 ## Case Schema (`m00_baseline_benchmark.json`)
 
@@ -27,5 +29,4 @@ Each entry in `cases` defines:
 ## Planned Milestone Datasets
 
 - **Milestone 3:** Expanded retrieval evaluation suite (architecture, exact symbol lookup, error messages, cross-file data flow, docs) with live fixture repositories.
-- **Milestone 5:** Curated bug-log dataset and classifier evaluation.
 - **Milestone 10:** Frozen representative dataset and repository-split train/val/test partitions for optimization and fine-tuning decisions.
