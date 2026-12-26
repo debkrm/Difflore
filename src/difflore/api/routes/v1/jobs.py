@@ -2,15 +2,20 @@
 
 from __future__ import annotations
 
+import json
 import uuid
+from typing import Any
 
 from fastapi import APIRouter, Depends, Query, status
+from fastapi.responses import StreamingResponse
 from redis.exceptions import RedisError
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from difflore.api.deps import get_db_session, get_job_queue
-from difflore.api.schemas import JobCreateRequest, JobResponse
+from difflore.api.schemas import IndexingProgressEventResponse, JobCreateRequest, JobResponse
 from difflore.core.errors import ServiceUnavailableError
+from difflore.db.models import IndexingProgressEvent
 from difflore.worker.queue import JobQueueService
 
 router = APIRouter(prefix="/jobs", tags=["jobs"])
@@ -95,3 +100,31 @@ def cancel_job(
     except RedisError as exc:
         raise ServiceUnavailableError("Redis job queue is unavailable") from exc
     return JobResponse.model_validate(job)
+
+
+@router.get("/{job_id}/events")
+def get_job_events(
+    job_id: uuid.UUID,
+    stream: bool = Query(default=False),
+    db: Session = Depends(get_db_session),
+    job_queue: JobQueueService = Depends(get_job_queue),
+) -> Any:
+    """Return persisted indexing progress events as JSON or Server-Sent Events."""
+    job_queue.get_job(db, job_id)
+    events = list(
+        db.scalars(
+            select(IndexingProgressEvent)
+            .where(IndexingProgressEvent.job_id == job_id)
+            .order_by(IndexingProgressEvent.created_at.asc())
+        ).all()
+    )
+    serialized = [IndexingProgressEventResponse.model_validate(ev) for ev in events]
+    if not stream:
+        return serialized
+
+    def _event_stream() -> Any:
+        for ev in serialized:
+            payload = ev.model_dump(mode="json")
+            yield f"event: {ev.stage}\ndata: {json.dumps(payload)}\n\n"
+
+    return StreamingResponse(_event_stream(), media_type="text/event-stream")
