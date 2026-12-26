@@ -418,3 +418,44 @@ class PrStatusResponse(BaseModel):
     touched_files: list[str]
     action_bundle: dict[str, Any]
     result: dict[str, Any] | None = None
+
+
+class DocsProposeRequest(BaseModel):
+    """Request body for `POST /api/v1/docs/propose`."""
+
+    target: str = Field(min_length=1, max_length=256)
+    instructions: str | None = Field(default=None, max_length=2000)
+    workspace_id: uuid.UUID | None = None
+    repository_id: uuid.UUID | None = None
+    repository: str | None = Field(default=None, max_length=256)
+    branch: str | None = Field(default=None, max_length=256)
+    working_branch: str | None = Field(default=None, max_length=256)
+    test_command: str = Field(default="pytest -q", min_length=1, max_length=512)
+    user_id: uuid.UUID | None = None
+    user_external_id: str | None = Field(default=None, max_length=128)
+    conversation_id: uuid.UUID | None = None
+
+
+class DocsProposeResponse(BaseModel):
+    """Response body for `POST /api/v1/docs/propose` awaiting explicit approval."""
+
+    proposal_id: uuid.UUID
+    approval_id: uuid.UUID
+    request_id: str
+    workspace_id: uuid.UUID
+    repository_id: uuid.UUID
+    repository: str
+    base_branch: str
+    working_branch: str
+    status: str
+    target: str
+    summary: str
+    proposed_diff: str
+    touched_files: list[str]
+    diff_sha256: str
+    validation_warnings: list[str]
+    discovery: dict[str, Any]
+    citations: list[ChunkCitationResponse]
+    artifact_ref: str
+    action_bundle: dict[str, Any]
+    rollback_guidance: list[str]

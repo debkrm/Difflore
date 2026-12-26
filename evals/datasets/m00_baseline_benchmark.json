@@ -269,7 +269,8 @@
       "command": "/docs",
       "category": "documentation",
       "language": "markdown",
-      "fixture_status": "pending_fixture",
+      "fixture_status": "ready",
+      "fixture_path": "evals/fixtures/sample_py_service",
       "target_milestone": "M07",
       "fixture_spec": "Create docs-drift fixture in sample-org/sample-py-service where README.md endpoint table omits GET /v1/jobs/{job_id} defined in src/sample_py_service/api/routes.py.",
       "input": {

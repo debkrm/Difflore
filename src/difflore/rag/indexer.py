@@ -258,6 +258,10 @@ class RepositoryIndexer:
                         and existing.content_sha256 == content_hash
                         and (changed_paths is None or rel_posix not in changed_paths)
                     ):
+                        # Ensure exact file snapshot exists for /docs even for pre-M7 repos.
+                        snap_key = f"repos/{repo.id}/{branch.id}/files/{rel_posix}"
+                        if not self.storage.exists(snap_key):
+                            self.storage.write_bytes(snap_key, raw_bytes)
                         # Same content already indexed on this branch; keep commit_sha current.
                         if existing.commit_sha == resolved_commit:
                             skipped_count += 1
@@ -313,6 +317,10 @@ class RepositoryIndexer:
                             commit_sha=resolved_commit,
                             file_path=rel_posix,
                             candidates=candidates,
+                        )
+                        self.storage.write_bytes(
+                            f"repos/{repo.id}/{branch.id}/files/{rel_posix}",
+                            raw_bytes,
                         )
                     existing_by_path[rel_posix] = file_row
                     indexed_count += 1

@@ -14,6 +14,7 @@ from difflore.agent.llm import LLMAdapter, create_llm_adapter
 from difflore.core.config import Settings, get_settings
 from difflore.core.redis_client import CacheStore, get_redis_client
 from difflore.db.session import get_db
+from difflore.docs.service import DocsService
 from difflore.fix.service import FixService
 from difflore.pr.github import GitHubClient
 from difflore.pr.service import PrService
@@ -132,5 +133,20 @@ def get_pr_service(
         llm=llm,
         storage=storage,
         github_client=github_client,
+        settings=settings,
+    )
+
+
+def get_docs_service(
+    retrieval_service: RetrievalService = Depends(get_retrieval_service),
+    llm: LLMAdapter = Depends(get_llm_adapter),
+    storage: ArtifactStorage = Depends(get_artifact_storage),
+    settings: Settings = Depends(get_app_settings),
+) -> DocsService:
+    """Provide grounded /docs documentation proposal service."""
+    return DocsService(
+        retrieval_service=retrieval_service,
+        llm=llm,
+        storage=storage,
         settings=settings,
     )
