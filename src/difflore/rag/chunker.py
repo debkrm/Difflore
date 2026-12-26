@@ -151,6 +151,21 @@ def _chunk_python(
                 metadata={"is_test": is_test, "strategy": "tree_sitter_module"},
             )
         )
+    elif b"APIRouter" in source_bytes or b"include_router" in source_bytes:
+        text = source_bytes.decode("utf-8", errors="replace")
+        line_count = max(1, len(text.splitlines()))
+        chunks.append(
+            ChunkCandidate(
+                symbol_name=rel_path.stem,
+                symbol_type="module",
+                language="python",
+                start_line=1,
+                end_line=line_count,
+                content=text,
+                imports=list(imports),
+                metadata={"is_test": is_test, "strategy": "tree_sitter_router_module"},
+            )
+        )
     return chunks
 
 

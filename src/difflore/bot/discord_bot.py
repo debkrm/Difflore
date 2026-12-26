@@ -89,6 +89,41 @@ def build_fix_command_definition() -> dict[str, Any]:
     }
 
 
+def build_docs_command_definition() -> dict[str, Any]:
+    """Return Discord slash command schema for `/docs` (approval-gated)."""
+    return {
+        "name": "docs",
+        "description": "Generate grounded documentation updates and open a PR after approval.",
+        "type": 1,
+        "options": [
+            {
+                "name": "target",
+                "description": "Documentation scope (e.g., README, api-reference, or module path)",
+                "type": 3,
+                "required": True,
+            },
+            {
+                "name": "instructions",
+                "description": "Optional specific documentation instructions",
+                "type": 3,
+                "required": False,
+            },
+            {
+                "name": "repository",
+                "description": "Target repository (owner/name)",
+                "type": 3,
+                "required": False,
+            },
+            {
+                "name": "branch",
+                "description": "Target base branch name",
+                "type": 3,
+                "required": False,
+            },
+        ],
+    }
+
+
 def build_pr_command_definition() -> dict[str, Any]:
     """Return Discord slash command schema for `/pr` (approval-gated)."""
     return {
@@ -145,6 +180,35 @@ def build_pr_approval_components(proposal_id: str) -> list[dict[str, Any]]:
             ],
         }
     ]
+
+
+def format_discord_docs_reply(payload: dict[str, Any]) -> str:
+    """Format a `/api/v1/docs/propose` response within Discord's 2000-char limit."""
+    repo = payload.get("repository", "")
+    base_branch = payload.get("base_branch", "")
+    working_branch = payload.get("working_branch", "")
+    target = payload.get("target", "docs")
+    status = payload.get("status", "awaiting_approval")
+    proposal_id = payload.get("proposal_id", "")
+    touched = payload.get("touched_files") or []
+    summary = str(payload.get("summary") or "").strip()
+    diff = str(payload.get("proposed_diff") or "").strip()
+    citations = payload.get("citations") or []
+
+    files_str = ", ".join(f"`{f}`" for f in touched[:5]) if touched else "`(none)`"
+    cite_str = ", ".join(f"`{c.get('file_path', '')}`" for c in citations[:4])
+    header = (
+        f"**`{repo}` (`{working_branch}` -> `{base_branch}`) — `/docs` Confirmation Gate**\n"
+        f"**Target:** `{target}` | **Status:** `{status}` | **Proposal ID:** `{proposal_id}`\n"
+        f"**Files:** {files_str}\n"
+    )
+    if cite_str:
+        header += f"**Citations:** {cite_str}\n"
+    if summary:
+        header += f"**Summary:** {summary[:220]}\n"
+    header += "Click **Approve & Run Tests** or **Reject** below.\n"
+    diff_block = f"\n```diff\n{diff[:900]}\n```" if diff else ""
+    return f"{header}{diff_block}"[:DISCORD_MESSAGE_LIMIT]
 
 
 def format_discord_pr_reply(payload: dict[str, Any]) -> str:
@@ -289,6 +353,7 @@ class DiscordAskBot:
         cmd_payload = [
             build_ask_command_definition(),
             build_fix_command_definition(),
+            build_docs_command_definition(),
             build_pr_command_definition(),
         ]
         if self._discord_client is not None:
@@ -349,12 +414,42 @@ class DiscordAskBot:
             return content
 
         cmd_name = data.get("name")
-        if cmd_name not in {"ask", "fix", "pr"}:
+        if cmd_name not in {"ask", "fix", "docs", "pr"}:
             return ""
 
         # 1. Acknowledge immediately with deferred channel message (type=5)
         ack_url = f"{DISCORD_API_BASE}/interactions/{interaction_id}/{interaction_token}/callback"
         self._post_discord(ack_url, {"type": 5})
+
+        if cmd_name == "docs":
+            options_map = {
+                str(opt["name"]): str(opt["value"])
+                for opt in (data.get("options") or [])
+                if isinstance(opt, dict) and "name" in opt and "value" in opt
+            }
+            member_user = (interaction.get("member") or {}).get("user") or {}
+            direct_user = interaction.get("user") or {}
+            user_obj = member_user or direct_user
+            docs_body: dict[str, Any] = {
+                "target": options_map.get("target", "README"),
+                "user_external_id": f"discord:{user_obj.get('id') or 'anonymous'}",
+            }
+            if options_map.get("instructions"):
+                docs_body["instructions"] = options_map["instructions"]
+            if options_map.get("repository"):
+                docs_body["repository"] = options_map["repository"]
+            if options_map.get("branch"):
+                docs_body["branch"] = options_map["branch"]
+            components: list[dict[str, Any]] = []
+            try:
+                api_resp = self._post_api("/api/v1/docs/propose", docs_body)
+                content = format_discord_docs_reply(api_resp)
+                if api_resp.get("proposal_id"):
+                    components = build_pr_approval_components(str(api_resp["proposal_id"]))
+            except Exception as exc:  # noqa: BLE001
+                content = f"Failed to process `/docs`: {exc}"[:DISCORD_MESSAGE_LIMIT]
+            self._patch_discord(edit_url, {"content": content, "components": components})
+            return content
 
         if cmd_name == "pr":
             options_map = {

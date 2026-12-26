@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends
 
 from difflore.api.deps import get_app_settings
 from difflore.api.middleware import enforce_rate_limit
-from difflore.api.routes.v1 import ask, fix, jobs, pr, repositories, retrieval
+from difflore.api.routes.v1 import ask, docs, fix, jobs, pr, repositories, retrieval
 from difflore.api.schemas import ApiInfoResponse
 from difflore.core.config import Settings
 
@@ -33,3 +33,4 @@ v1_router.include_router(retrieval.router)
 v1_router.include_router(ask.router)
 v1_router.include_router(fix.router)
 v1_router.include_router(pr.router)
+v1_router.include_router(docs.router)

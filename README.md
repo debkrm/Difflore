@@ -123,6 +123,27 @@ curl "http://localhost:8000/api/v1/pr/<proposal_id>?workspace_id=<workspace_id>"
 
 Set `GITHUB_TOKEN` (with repo push + pull request permissions) in `.env` for authenticated GitHub HTTPS pushes and PR creation. The Discord bot also registers `/pr` (`task`, optional `repository`, `branch`, `test_command`) with interactive **Approve & Run Tests** / **Reject** buttons. Every mutating tool (`write_file`, `apply_patch`, `run_tests`, `create_branch`, `git_commit`, `open_pull_request`) is gated on an approved `ActionApproval` record and persisted in `audit_events`.
 
+## Documentation Generation & `/docs` Workflow (Milestone 7)
+
+Discover API routes, schemas, symbol-to-test-to-doc links, and stale or missing documentation sections, then propose a validated documentation diff delivered through the Milestone 6 approval-gated PR workflow:
+
+```bash
+# 1. Propose grounded documentation update (returns proposal_id, discovery report, and citations)
+curl -X POST http://localhost:8000/api/v1/docs/propose \
+  -H "Content-Type: application/json" \
+  -d '{"target": "README", "repository": "debkrm/Difflore"}'
+
+# 2. Explicitly approve and execute (reuses M6 isolated workspace, tests, commit, and PR creation)
+curl -X POST http://localhost:8000/api/v1/docs/<proposal_id>/approve \
+  -H "Content-Type: application/json" \
+  -d '{"approved": true, "user_external_id": "discord:123456"}'
+
+# 3. Check documentation proposal status (workspace-scoped)
+curl "http://localhost:8000/api/v1/docs/<proposal_id>?workspace_id=<workspace_id>"
+```
+
+The Discord bot also registers `/docs` (`target`, optional `instructions`, `repository`, `branch`) with the same **Approve & Run Tests** / **Reject** confirmation buttons. Proposals are restricted to documentation files, checked for Markdown formatting and grounded source citations, and saved as `docs/<request_id>/proposed.diff` and `docs/<request_id>/discovery.json` artifacts.
+
 ## Local Development & Testing
 
 ```bash
