@@ -1,0 +1,73 @@
+{
+  "version": "1.0",
+  "milestone": "M03-hybrid-retrieval",
+  "description": "Retrieval evaluation cases across architecture, exact symbol, error message, cross-file flow, and documentation.",
+  "cases": [
+    {
+      "id": "arch-01",
+      "category": "broad_architecture",
+      "query": "How does Difflore coordinate PostgreSQL job persistence with Redis RQ background workers?",
+      "expected_files": [
+        "src/difflore/worker/queue.py",
+        "src/difflore/worker/tasks.py"
+      ],
+      "expected_symbols": ["JobQueueService", "execute_job"]
+    },
+    {
+      "id": "sym-01",
+      "category": "exact_function_lookup",
+      "query": "validate_clone_url",
+      "expected_files": ["src/difflore/rag/git_workspace.py"],
+      "expected_symbols": ["validate_clone_url"]
+    },
+    {
+      "id": "sym-02",
+      "category": "exact_function_lookup",
+      "query": "deduplicate_overlapping_chunks",
+      "expected_files": ["src/difflore/rag/retrieval.py"],
+      "expected_symbols": ["deduplicate_overlapping_chunks"]
+    },
+    {
+      "id": "err-01",
+      "category": "error_message_lookup",
+      "query": "Redis job queue is unavailable",
+      "expected_files": [
+        "src/difflore/api/routes/v1/jobs.py",
+        "src/difflore/api/routes/v1/repositories.py"
+      ],
+      "expected_symbols": ["submit_job", "trigger_repository_index"]
+    },
+    {
+      "id": "err-02",
+      "category": "error_message_lookup",
+      "query": "Only failed or cancelled jobs can be retried",
+      "expected_files": ["src/difflore/worker/queue.py"],
+      "expected_symbols": ["JobQueueService.retry_job"]
+    },
+    {
+      "id": "flow-01",
+      "category": "cross_file_data_flow",
+      "query": "How are repository files filtered, chunked with Tree-sitter, and stored as CodeChunk rows?",
+      "expected_files": [
+        "src/difflore/rag/filters.py",
+        "src/difflore/rag/chunker.py",
+        "src/difflore/rag/indexer.py"
+      ],
+      "expected_symbols": ["should_ignore_path", "chunk_file", "RepositoryIndexer"]
+    },
+    {
+      "id": "doc-01",
+      "category": "documentation_question",
+      "query": "Which actions require explicit user approval and audit logging according to the threat model?",
+      "expected_files": ["AGENTS.md", "docs/threat-model.md"],
+      "expected_symbols": []
+    },
+    {
+      "id": "doc-02",
+      "category": "documentation_question",
+      "query": "How do I run incremental or full repository re-indexing via the CLI?",
+      "expected_files": ["README.md", "src/difflore/rag/cli.py"],
+      "expected_symbols": ["build_parser"]
+    }
+  ]
+}

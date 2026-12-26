@@ -166,3 +166,76 @@ class CodeChunkResponse(BaseModel):
     related_symbols_json: list[str]
     parent_chunk_id: uuid.UUID | None = None
     metadata_json: dict[str, Any]
+
+
+class RetrievalSearchRequest(BaseModel):
+    """Request body for hybrid/vector/lexical RAG retrieval."""
+
+    query: str = Field(min_length=1, max_length=2000)
+    mode: Literal["vector", "lexical", "hybrid"] = "hybrid"
+    top_k: int = Field(default=8, ge=1, le=50)
+    rerank: bool = True
+    char_budget: int = Field(default=16000, ge=500, le=100000)
+    repository_id: uuid.UUID | None = None
+    branch_id: uuid.UUID | None = None
+    branch_name: str | None = None
+    language: str | None = None
+    file_path_prefix: str | None = None
+    symbol_name: str | None = None
+    symbol_type: str | None = None
+
+
+class ChunkCitationResponse(BaseModel):
+    """Source citation attached to assembled RAG context."""
+
+    chunk_id: str
+    repository: str
+    branch: str
+    commit_sha: str
+    file_path: str
+    symbol_name: str
+    symbol_type: str
+    start_line: int
+    end_line: int
+    score: float
+
+
+class RetrievedChunkResponse(BaseModel):
+    """Single retrieved chunk with score and source metadata."""
+
+    chunk_id: str
+    repository_id: str
+    repo_full_name: str
+    branch_id: str
+    branch_name: str
+    commit_sha: str
+    file_path: str
+    symbol_name: str
+    symbol_type: str
+    language: str
+    start_line: int
+    end_line: int
+    content: str
+    score: float
+    source_mode: str
+
+
+class RetrievalSearchResponse(BaseModel):
+    """Response body for RAG retrieval search."""
+
+    query: str
+    mode: str
+    cached: bool
+    context_text: str
+    total_chars: int
+    dropped_chunks: int
+    citations: list[ChunkCitationResponse]
+    results: list[RetrievedChunkResponse]
+
+
+class EmbeddingSyncResponse(BaseModel):
+    """Result of syncing repository chunks into Qdrant."""
+
+    repository_id: uuid.UUID
+    branch_id: uuid.UUID | None = None
+    synced_chunks: int

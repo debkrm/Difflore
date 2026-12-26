@@ -19,7 +19,7 @@ def test_settings_defaults_and_secret_masking() -> None:
         discord_bot_token="discord-secret-token-value",
     )
     assert settings.llm_provider == "ollama"
-    assert settings.embedding_provider == "sentence_transformers"
+    assert settings.embedding_provider == "hash"
     assert "ghp_1234567890" not in repr(settings.github_token)
     assert "discord-secret-token-value" not in repr(settings.discord_bot_token)
 

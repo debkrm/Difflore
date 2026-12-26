@@ -5,12 +5,16 @@ from __future__ import annotations
 from collections.abc import Iterator
 
 from fastapi import Depends
+from qdrant_client import QdrantClient
 from redis import Redis
 from sqlalchemy.orm import Session
 
 from difflore.core.config import Settings, get_settings
-from difflore.core.redis_client import get_redis_client
+from difflore.core.redis_client import CacheStore, get_redis_client
 from difflore.db.session import get_db
+from difflore.rag.embeddings import create_embedding_adapter
+from difflore.rag.qdrant_store import QdrantChunkStore
+from difflore.rag.retrieval import RetrievalService
 from difflore.storage.base import ArtifactStorage
 from difflore.storage.local import LocalArtifactStorage
 from difflore.worker.queue import JobQueueService
@@ -46,3 +50,30 @@ def get_job_queue(
 ) -> JobQueueService:
     """Provide RQ-backed job coordination service."""
     return JobQueueService(redis_client=redis_client, queue_name=settings.rq_queue_name)
+
+
+def get_qdrant_client(settings: Settings = Depends(get_app_settings)) -> Iterator[QdrantClient]:
+    """Yield a Qdrant client closed after request completion."""
+    client = QdrantClient(
+        url=settings.qdrant_url, timeout=settings.difflore_readiness_timeout_seconds
+    )
+    try:
+        yield client
+    finally:
+        client.close()
+
+
+def get_retrieval_service(
+    qdrant_client: QdrantClient = Depends(get_qdrant_client),
+    redis_client: Redis = Depends(get_redis),
+    settings: Settings = Depends(get_app_settings),
+) -> RetrievalService:
+    """Provide hybrid Qdrant retrieval service with Redis caching."""
+    cache = CacheStore(redis_client)
+    embedder = create_embedding_adapter(settings, cache=cache)
+    store = QdrantChunkStore(
+        qdrant_client,
+        collection_name=settings.qdrant_collection_name,
+        embedding_dimension=embedder.dimension,
+    )
+    return RetrievalService(store=store, embedder=embedder, cache=cache, settings=settings)
