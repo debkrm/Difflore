@@ -336,3 +336,85 @@ class FixResponse(BaseModel):
     selected_tests: list[str]
     test_plan: list[str]
     missing_evidence: list[str]
+
+
+class PrProposeRequest(BaseModel):
+    """Request body for `POST /api/v1/pr/propose`."""
+
+    task: str = Field(min_length=1, max_length=4000)
+    workspace_id: uuid.UUID | None = None
+    repository_id: uuid.UUID | None = None
+    repository: str | None = Field(default=None, max_length=256)
+    branch: str | None = Field(default=None, max_length=256)
+    working_branch: str | None = Field(default=None, max_length=256)
+    test_command: str = Field(default="pytest -q", min_length=1, max_length=512)
+    user_id: uuid.UUID | None = None
+    user_external_id: str | None = Field(default=None, max_length=128)
+    conversation_id: uuid.UUID | None = None
+
+
+class PrProposeResponse(BaseModel):
+    """Response body for `POST /api/v1/pr/propose` awaiting explicit approval."""
+
+    proposal_id: uuid.UUID
+    approval_id: uuid.UUID
+    request_id: str
+    workspace_id: uuid.UUID
+    repository_id: uuid.UUID
+    repository: str
+    base_branch: str
+    working_branch: str
+    status: str
+    task: str
+    proposed_diff: str
+    touched_files: list[str]
+    diff_sha256: str
+    artifact_ref: str
+    action_bundle: dict[str, Any]
+    rollback_guidance: list[str]
+
+
+class PrApproveRequest(BaseModel):
+    """Request body for `POST /api/v1/pr/{proposal_id}/approve`."""
+
+    approved: bool
+    clone_url: str | None = Field(default=None, max_length=1024)
+    push_branch: bool = True
+    user_id: uuid.UUID | None = None
+    user_external_id: str | None = Field(default=None, max_length=128)
+
+
+class PrApproveResponse(BaseModel):
+    """Response body for `POST /api/v1/pr/{proposal_id}/approve`."""
+
+    proposal_id: uuid.UUID
+    approval_id: uuid.UUID
+    request_id: str
+    workspace_id: uuid.UUID
+    repository_id: uuid.UUID
+    repository: str
+    base_branch: str
+    working_branch: str
+    status: str
+    commit_sha: str | None = None
+    pr_url: str | None = None
+    pr_number: int | None = None
+    test_before_passed: bool | None = None
+    test_after_passed: bool | None = None
+    artifact_refs: list[str] = Field(default_factory=list)
+    rollback_guidance: list[str] = Field(default_factory=list)
+    error_message: str | None = None
+
+
+class PrStatusResponse(BaseModel):
+    """Response body for `GET /api/v1/pr/{proposal_id}`."""
+
+    proposal_id: uuid.UUID
+    status: str
+    repository_id: uuid.UUID
+    base_branch: str
+    working_branch: str
+    task: str
+    touched_files: list[str]
+    action_bundle: dict[str, Any]
+    result: dict[str, Any] | None = None

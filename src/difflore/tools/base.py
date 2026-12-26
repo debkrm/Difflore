@@ -111,6 +111,11 @@ class ToolExecutionContext:
     repo_dir: Path | None = None
     settings: Settings = field(default_factory=get_settings)
     http_client: httpx.Client | None = None
+    approval_id: uuid.UUID | None = None
+    approved_by_user_id: uuid.UUID | None = None
+    working_branch: str | None = None
+    task_workspace: Any = None
+    github_client: Any = None
 
 
 @dataclass(frozen=True)

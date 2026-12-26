@@ -89,6 +89,105 @@ def build_fix_command_definition() -> dict[str, Any]:
     }
 
 
+def build_pr_command_definition() -> dict[str, Any]:
+    """Return Discord slash command schema for `/pr` (approval-gated)."""
+    return {
+        "name": "pr",
+        "description": "Propose a controlled code change and open a PR after explicit approval.",
+        "type": 1,
+        "options": [
+            {
+                "name": "task",
+                "description": "Change task (e.g., add retry logic to HTTP client)",
+                "type": 3,
+                "required": True,
+            },
+            {
+                "name": "repository",
+                "description": "Target repository (owner/name)",
+                "type": 3,
+                "required": False,
+            },
+            {
+                "name": "branch",
+                "description": "Target base branch name",
+                "type": 3,
+                "required": False,
+            },
+            {
+                "name": "test_command",
+                "description": "Allowlisted test command (default: pytest -q)",
+                "type": 3,
+                "required": False,
+            },
+        ],
+    }
+
+
+def build_pr_approval_components(proposal_id: str) -> list[dict[str, Any]]:
+    """Return Discord message action-row buttons for explicit `/pr` approval."""
+    return [
+        {
+            "type": 1,
+            "components": [
+                {
+                    "type": 2,
+                    "style": 3,
+                    "label": "Approve & Run Tests",
+                    "custom_id": f"pr_approve:{proposal_id}",
+                },
+                {
+                    "type": 2,
+                    "style": 4,
+                    "label": "Reject",
+                    "custom_id": f"pr_reject:{proposal_id}",
+                },
+            ],
+        }
+    ]
+
+
+def format_discord_pr_reply(payload: dict[str, Any]) -> str:
+    """Format a `/api/v1/pr/propose` or `/approve` response within 2000 chars."""
+    repo = payload.get("repository", "")
+    base_branch = payload.get("base_branch", "")
+    working_branch = payload.get("working_branch", "")
+    status = payload.get("status", "awaiting_approval")
+    proposal_id = payload.get("proposal_id", "")
+    pr_url = payload.get("pr_url")
+    test_before = payload.get("test_before_passed")
+    test_after = payload.get("test_after_passed")
+    err_msg = payload.get("error_message")
+    diff = str(payload.get("proposed_diff") or "").strip()
+    touched = payload.get("touched_files") or []
+    bundle = payload.get("action_bundle") or {}
+    test_cmd = bundle.get("test_command") or "pytest -q"
+
+    if pr_url or status in {"pr_created", "rejected", "failed"}:
+        lines = [
+            f"**`{repo}` (`{working_branch}` -> `{base_branch}`) — `/pr` {status}**",
+            f"Proposal ID: `{proposal_id}`",
+        ]
+        if test_before is not None or test_after is not None:
+            lines.append(f"Tests: before=`{test_before}`, after=`{test_after}`")
+        if pr_url:
+            lines.append(f"PR: {pr_url}")
+        if err_msg:
+            lines.append(f"Error: {err_msg}")
+        return "\n".join(lines)[:DISCORD_MESSAGE_LIMIT]
+
+    files_str = ", ".join(f"`{f}`" for f in touched[:5]) if touched else "`(none)`"
+    header = (
+        f"**`{repo}` (`{working_branch}` -> `{base_branch}`) — `/pr` Confirmation Gate**\n"
+        f"**Status:** `{status}` | **Proposal ID:** `{proposal_id}`\n"
+        f"**Files:** {files_str}\n"
+        f"**Test Command:** `{test_cmd}`\n"
+        "Click **Approve & Run Tests** or **Reject** below.\n"
+    )
+    diff_block = f"\n```diff\n{diff[:1100]}\n```" if diff else ""
+    return f"{header}{diff_block}"[:DISCORD_MESSAGE_LIMIT]
+
+
 def format_discord_fix_reply(payload: dict[str, Any]) -> str:
     """Format an `/api/v1/fix` response within Discord's 2000-char message limit."""
     repo = payload.get("repository", "")
@@ -185,9 +284,13 @@ class DiscordAskBot:
         return {"Authorization": f"Bot {self._token}", "Content-Type": "application/json"}
 
     def register_commands(self) -> dict[str, Any]:
-        """Register `/ask` and `/fix` global slash commands with Discord."""
+        """Register `/ask`, `/fix`, and `/pr` global slash commands with Discord."""
         url = f"{DISCORD_API_BASE}/applications/{self._app_id}/commands"
-        cmd_payload = [build_ask_command_definition(), build_fix_command_definition()]
+        cmd_payload = [
+            build_ask_command_definition(),
+            build_fix_command_definition(),
+            build_pr_command_definition(),
+        ]
         if self._discord_client is not None:
             resp = self._discord_client.put(url, json=cmd_payload, headers=self._discord_headers())
         else:
@@ -197,17 +300,91 @@ class DiscordAskBot:
         return {"registered": len(cmd_payload)}
 
     def handle_interaction(self, interaction: dict[str, Any]) -> str:
-        """Process a Discord INTERACTION_CREATE payload for `/ask` or `/fix`."""
+        """Process a Discord INTERACTION_CREATE payload for `/ask`, `/fix`, `/pr`, or buttons."""
         interaction_id = str(interaction.get("id") or "")
         interaction_token = str(interaction.get("token") or "")
+        interaction_type = interaction.get("type")
         data = interaction.get("data") or {}
+        edit_url = (
+            f"{DISCORD_API_BASE}/webhooks/{self._app_id}/{interaction_token}/messages/@original"
+        )
+
+        # Handle Discord button component clicks (type=3) for /pr approval/rejection
+        if interaction_type == 3:
+            custom_id = str(data.get("custom_id") or "")
+            if not custom_id.startswith(("pr_approve:", "pr_reject:")):
+                return ""
+            ack_url = (
+                f"{DISCORD_API_BASE}/interactions/{interaction_id}/{interaction_token}/callback"
+            )
+            self._post_discord(ack_url, {"type": 5})
+
+            approved = custom_id.startswith("pr_approve:")
+            proposal_id = custom_id.split(":", 1)[1]
+            member_user = (interaction.get("member") or {}).get("user") or {}
+            direct_user = interaction.get("user") or {}
+            user_obj = member_user or direct_user
+            user_ext = f"discord:{user_obj.get('id') or 'anonymous'}"
+
+            if approved:
+                self._patch_discord(
+                    edit_url,
+                    {
+                        "content": (
+                            f"Approved `{proposal_id}`. Running pre-change tests, applying patch, "
+                            "and opening PR..."
+                        ),
+                        "components": [],
+                    },
+                )
+            try:
+                api_resp = self._post_api(
+                    f"/api/v1/pr/{proposal_id}/approve",
+                    {"approved": approved, "user_external_id": user_ext},
+                )
+                content = format_discord_pr_reply(api_resp)
+            except Exception as exc:  # noqa: BLE001
+                content = f"Failed to process `/pr` approval: {exc}"[:DISCORD_MESSAGE_LIMIT]
+            self._patch_discord(edit_url, {"content": content, "components": []})
+            return content
+
         cmd_name = data.get("name")
-        if cmd_name not in {"ask", "fix"}:
+        if cmd_name not in {"ask", "fix", "pr"}:
             return ""
 
         # 1. Acknowledge immediately with deferred channel message (type=5)
         ack_url = f"{DISCORD_API_BASE}/interactions/{interaction_id}/{interaction_token}/callback"
         self._post_discord(ack_url, {"type": 5})
+
+        if cmd_name == "pr":
+            options_map = {
+                str(opt["name"]): str(opt["value"])
+                for opt in (data.get("options") or [])
+                if isinstance(opt, dict) and "name" in opt and "value" in opt
+            }
+            member_user = (interaction.get("member") or {}).get("user") or {}
+            direct_user = interaction.get("user") or {}
+            user_obj = member_user or direct_user
+            pr_body: dict[str, Any] = {
+                "task": options_map.get("task", ""),
+                "user_external_id": f"discord:{user_obj.get('id') or 'anonymous'}",
+            }
+            if options_map.get("repository"):
+                pr_body["repository"] = options_map["repository"]
+            if options_map.get("branch"):
+                pr_body["branch"] = options_map["branch"]
+            if options_map.get("test_command"):
+                pr_body["test_command"] = options_map["test_command"]
+            components: list[dict[str, Any]] = []
+            try:
+                api_resp = self._post_api("/api/v1/pr/propose", pr_body)
+                content = format_discord_pr_reply(api_resp)
+                if api_resp.get("proposal_id"):
+                    components = build_pr_approval_components(str(api_resp["proposal_id"]))
+            except Exception as exc:  # noqa: BLE001
+                content = f"Failed to process `/pr`: {exc}"[:DISCORD_MESSAGE_LIMIT]
+            self._patch_discord(edit_url, {"content": content, "components": components})
+            return content
 
         if cmd_name == "fix":
             options_map = {

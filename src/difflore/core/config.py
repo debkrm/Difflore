@@ -77,6 +77,15 @@ class Settings(BaseSettings):
     # GitHub Integration
     github_token: SecretStr | None = Field(default=None)
     github_webhook_secret: SecretStr | None = Field(default=None)
+    github_api_base_url: str = Field(default="https://api.github.com")
+
+    # Safe Code Changes & /pr (Milestone 6)
+    pr_test_timeout_seconds: float = Field(default=30.0, gt=0.5, le=300.0)
+    pr_test_max_memory_mb: int = Field(default=4096, ge=128)
+    pr_test_max_cpu_seconds: int = Field(default=30, ge=1)
+    pr_tool_max_output_bytes: int = Field(default=65536, ge=1024)
+    pr_push_enabled: bool = Field(default=True)
+    pr_approval_ttl_seconds: int = Field(default=3600, ge=60, le=86400)
 
     # Local Mounted Artifact Volume
     artifact_storage_path: Path = Field(default=Path("./artifacts"))
