@@ -38,13 +38,21 @@ class Settings(BaseSettings):
 
     # Qdrant Vector & BM25 Store
     qdrant_url: str = Field(default="http://qdrant:6333")
+    qdrant_collection_name: str = Field(default="difflore_chunks")
 
     # LLM & Embedding Adapters (free-build local defaults)
     llm_provider: str = Field(default="ollama")
     ollama_base_url: str = Field(default="http://host.docker.internal:11434")
     ollama_model: str = Field(default="llama3.1:8b")
-    embedding_provider: str = Field(default="sentence_transformers")
+    embedding_provider: str = Field(default="hash")
     embedding_model: str = Field(default="BAAI/bge-small-en-v1.5")
+    embedding_dimension: int | None = Field(default=None, ge=16)
+
+    # Retrieval & Caching (Milestone 3)
+    retrieval_default_top_k: int = Field(default=8, ge=1, le=100)
+    retrieval_context_char_budget: int = Field(default=16000, ge=500)
+    retrieval_cache_ttl_seconds: int = Field(default=300, ge=0)
+    embedding_cache_ttl_seconds: int = Field(default=86400, ge=0)
 
     # Optional Hosted LLM Credentials
     openai_api_key: SecretStr | None = Field(default=None)
@@ -69,6 +77,7 @@ class Settings(BaseSettings):
     ingestion_allow_local_clone: bool = Field(default=False)
 
     @field_validator(
+        "embedding_dimension",
         "openai_api_key",
         "anthropic_api_key",
         "discord_bot_token",

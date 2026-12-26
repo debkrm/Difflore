@@ -1,0 +1,377 @@
+"""Hybrid retrieval service, reranking, deduplication, and citation-aware context builder."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import uuid
+from dataclasses import asdict, dataclass
+from typing import Any
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from difflore.core.config import Settings, get_settings
+from difflore.core.errors import NotFoundError
+from difflore.core.redis_client import CacheStore
+from difflore.db.models import Branch, CodeChunk, Repository
+from difflore.rag.embeddings import EmbeddingAdapter
+from difflore.rag.qdrant_store import (
+    QdrantChunkStore,
+    RetrievalFilters,
+    RetrievalMode,
+    RetrievedChunk,
+    tokenize_for_bm25,
+)
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class ChunkCitation:
+    """Canonical source citation attached to assembled RAG context."""
+
+    chunk_id: str
+    repository: str
+    branch: str
+    commit_sha: str
+    file_path: str
+    symbol_name: str
+    symbol_type: str
+    start_line: int
+    end_line: int
+    score: float
+
+
+@dataclass(frozen=True)
+class AssembledContext:
+    """Budget-enforced context string paired with structured citations."""
+
+    context_text: str
+    citations: list[ChunkCitation]
+    total_chars: int
+    dropped_chunks: int
+
+
+@dataclass(frozen=True)
+class SearchResult:
+    """Complete retrieval output returned to callers and API endpoints."""
+
+    query: str
+    mode: RetrievalMode
+    results: list[RetrievedChunk]
+    assembled: AssembledContext
+    cached: bool = False
+
+
+class SimpleLexicalReranker:
+    """Lightweight reranker boosting exact symbol, filename, and literal query matches."""
+
+    def rerank(self, query: str, candidates: list[RetrievedChunk]) -> list[RetrievedChunk]:
+        if not candidates:
+            return []
+        q_low = query.strip().lower()
+        q_tokens = set(tokenize_for_bm25(query))
+        reranked: list[RetrievedChunk] = []
+
+        for item in candidates:
+            bonus = 0.0
+            sym_low = item.symbol_name.lower()
+            path_low = item.file_path.lower()
+            content_low = item.content.lower()
+
+            if sym_low and (sym_low == q_low or sym_low in q_low or q_low in sym_low):
+                bonus += 0.50
+            if path_low and (path_low in q_low or q_low in path_low):
+                bonus += 0.35
+            if q_low and len(q_low) >= 4 and q_low in content_low:
+                bonus += 0.30
+
+            if q_tokens:
+                doc_tokens = set(tokenize_for_bm25(f"{sym_low} {path_low} {content_low}"))
+                overlap = len(q_tokens & doc_tokens) / len(q_tokens)
+                bonus += 0.25 * overlap
+
+            reranked.append(
+                RetrievedChunk(
+                    chunk_id=item.chunk_id,
+                    repository_id=item.repository_id,
+                    repo_full_name=item.repo_full_name,
+                    branch_id=item.branch_id,
+                    branch_name=item.branch_name,
+                    commit_sha=item.commit_sha,
+                    file_path=item.file_path,
+                    symbol_name=item.symbol_name,
+                    symbol_type=item.symbol_type,
+                    language=item.language,
+                    start_line=item.start_line,
+                    end_line=item.end_line,
+                    content=item.content,
+                    score=round(item.score + bonus, 6),
+                    source_mode=item.source_mode,
+                )
+            )
+
+        reranked.sort(key=lambda c: c.score, reverse=True)
+        return reranked
+
+
+def deduplicate_overlapping_chunks(chunks: list[RetrievedChunk]) -> list[RetrievedChunk]:
+    """Drop lower-scoring chunks whose line ranges overlap an already selected chunk."""
+    kept: list[RetrievedChunk] = []
+    for cand in chunks:
+        overlaps = False
+        for existing in kept:
+            if (
+                existing.repository_id == cand.repository_id
+                and existing.commit_sha == cand.commit_sha
+                and existing.file_path == cand.file_path
+                and not (cand.end_line < existing.start_line or cand.start_line > existing.end_line)
+            ):
+                overlaps = True
+                break
+        if not overlaps:
+            kept.append(cand)
+    return kept
+
+
+def assemble_context(
+    chunks: list[RetrievedChunk],
+    *,
+    char_budget: int = 16000,
+) -> AssembledContext:
+    """Format retrieved chunks with citations while enforcing the character budget."""
+    parts: list[str] = []
+    citations: list[ChunkCitation] = []
+    used_chars = 0
+    dropped = 0
+
+    for chunk in chunks:
+        repo_label = chunk.repo_full_name or chunk.repository_id
+        commit_short = chunk.commit_sha[:12] if chunk.commit_sha else "unknown"
+        header = (
+            f"[{repo_label}@{commit_short}] "
+            f"{chunk.file_path}:{chunk.start_line}-{chunk.end_line} "
+            f"({chunk.symbol_name}, {chunk.symbol_type})"
+        )
+        block = f"{header}\n```{chunk.language}\n{chunk.content}\n```"
+        sep_len = 2 if parts else 0
+        if used_chars + sep_len + len(block) > char_budget:
+            dropped += 1
+            continue
+        parts.append(block)
+        used_chars += sep_len + len(block)
+        citations.append(
+            ChunkCitation(
+                chunk_id=chunk.chunk_id,
+                repository=repo_label,
+                branch=chunk.branch_name,
+                commit_sha=chunk.commit_sha,
+                file_path=chunk.file_path,
+                symbol_name=chunk.symbol_name,
+                symbol_type=chunk.symbol_type,
+                start_line=chunk.start_line,
+                end_line=chunk.end_line,
+                score=chunk.score,
+            )
+        )
+
+    context_text = "\n\n".join(parts)
+    return AssembledContext(
+        context_text=context_text,
+        citations=citations,
+        total_chars=len(context_text),
+        dropped_chunks=dropped,
+    )
+
+
+class RetrievalService:
+    """Coordinates chunk embedding sync, Qdrant hybrid search, reranking, and caching."""
+
+    def __init__(
+        self,
+        store: QdrantChunkStore,
+        embedder: EmbeddingAdapter,
+        *,
+        cache: CacheStore | None = None,
+        reranker: SimpleLexicalReranker | None = None,
+        settings: Settings | None = None,
+    ) -> None:
+        self.store = store
+        self.embedder = embedder
+        self.cache = cache
+        self.reranker = reranker or SimpleLexicalReranker()
+        self.settings = settings or get_settings()
+
+    def sync_repository_chunks(
+        self,
+        session: Session,
+        repository_id: uuid.UUID,
+        *,
+        branch_id: uuid.UUID | None = None,
+        batch_size: int = 64,
+    ) -> int:
+        """Embed and upsert persisted PostgreSQL CodeChunk rows into Qdrant."""
+        repo = session.get(Repository, repository_id)
+        if repo is None:
+            raise NotFoundError(
+                "Repository not found", details={"repository_id": str(repository_id)}
+            )
+
+        branches = list(
+            session.scalars(select(Branch).where(Branch.repository_id == repo.id)).all()
+        )
+        branch_names = {str(b.id): b.name for b in branches}
+
+        stmt = select(CodeChunk).where(CodeChunk.repository_id == repo.id)
+        if branch_id is not None:
+            stmt = stmt.where(CodeChunk.branch_id == branch_id)
+        stmt = stmt.order_by(CodeChunk.file_path.asc(), CodeChunk.chunk_index.asc())
+        chunks = list(session.scalars(stmt).all())
+        if not chunks:
+            return 0
+
+        self.store.delete_repository_branch(
+            str(repo.id),
+            branch_id=str(branch_id) if branch_id is not None else None,
+        )
+
+        total_upserted = 0
+        for start in range(0, len(chunks), batch_size):
+            batch = chunks[start : start + batch_size]
+            texts = [
+                f"{c.symbol_name} ({c.symbol_type}) in {c.file_path}\n{c.content}" for c in batch
+            ]
+            vectors = self.embedder.embed_texts(texts)
+            total_upserted += self.store.upsert_chunks(
+                batch,
+                vectors,
+                repo_full_name=repo.full_name,
+                branch_names=branch_names,
+            )
+        self._bump_cache_generation(str(repo.id))
+        return total_upserted
+
+    def _get_cache_generation(self, repository_id: str | None) -> int:
+        if self.cache is None:
+            return 0
+        key = f"ret_gen:{repository_id or 'all'}"
+        try:
+            val = self.cache.get_json(key)
+            return int(val) if isinstance(val, int) else 0
+        except Exception:
+            return 0
+
+    def _bump_cache_generation(self, repository_id: str) -> None:
+        if self.cache is None:
+            return
+        ttl = max(self.settings.retrieval_cache_ttl_seconds, 86400)
+        for key in (f"ret_gen:{repository_id}", "ret_gen:all"):
+            try:
+                cur = self.cache.get_json(key)
+                nxt = (int(cur) if isinstance(cur, int) else 0) + 1
+                self.cache.set_json(key, nxt, ttl_seconds=ttl)
+            except Exception:
+                logger.debug("Skipping retrieval generation bump on Redis error")
+
+    def _retrieval_cache_key(
+        self,
+        query: str,
+        mode: RetrievalMode,
+        top_k: int,
+        rerank: bool,
+        char_budget: int,
+        filters: RetrievalFilters | None,
+    ) -> str:
+        repo_id = filters.repository_id if filters else None
+        payload = {
+            "q": query,
+            "mode": mode,
+            "top_k": top_k,
+            "rerank": rerank,
+            "char_budget": char_budget,
+            "filters": asdict(filters) if filters else None,
+            "model": self.embedder.model_name,
+            "gen": self._get_cache_generation(repo_id),
+        }
+        digest = hashlib.sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()
+        return f"ret:{digest}"
+
+    def search(
+        self,
+        query: str,
+        *,
+        mode: RetrievalMode = "hybrid",
+        top_k: int | None = None,
+        rerank: bool = True,
+        char_budget: int | None = None,
+        filters: RetrievalFilters | None = None,
+    ) -> SearchResult:
+        """Search indexed chunks using vector, lexical, or hybrid mode."""
+        resolved_top_k = top_k or self.settings.retrieval_default_top_k
+        resolved_budget = char_budget or self.settings.retrieval_context_char_budget
+        cache_ttl = self.settings.retrieval_cache_ttl_seconds
+        cache_key = self._retrieval_cache_key(
+            query, mode, resolved_top_k, rerank, resolved_budget, filters
+        )
+
+        if self.cache is not None and cache_ttl > 0:
+            try:
+                cached_data: dict[str, Any] | None = self.cache.get_json(cache_key)
+                if cached_data is not None:
+                    results = [RetrievedChunk(**item) for item in cached_data["results"]]
+                    citations = [ChunkCitation(**c) for c in cached_data["citations"]]
+                    assembled = AssembledContext(
+                        context_text=cached_data["context_text"],
+                        citations=citations,
+                        total_chars=cached_data["total_chars"],
+                        dropped_chunks=cached_data["dropped_chunks"],
+                    )
+                    return SearchResult(
+                        query=query,
+                        mode=mode,
+                        results=results,
+                        assembled=assembled,
+                        cached=True,
+                    )
+            except Exception:
+                logger.debug("Skipping retrieval cache read on Redis error")
+
+        query_vec = None if mode == "lexical" else self.embedder.embed_query(query)
+        candidate_k = max(resolved_top_k * 2, resolved_top_k + 4) if rerank else resolved_top_k
+        raw_hits = self.store.search(
+            query,
+            query_vec,
+            mode=mode,
+            top_k=candidate_k,
+            filters=filters,
+        )
+
+        ranked = self.reranker.rerank(query, raw_hits) if rerank else raw_hits
+        deduped = deduplicate_overlapping_chunks(ranked)[:resolved_top_k]
+        assembled = assemble_context(deduped, char_budget=resolved_budget)
+
+        if self.cache is not None and cache_ttl > 0:
+            try:
+                self.cache.set_json(
+                    cache_key,
+                    {
+                        "results": [asdict(r) for r in deduped],
+                        "citations": [asdict(c) for c in assembled.citations],
+                        "context_text": assembled.context_text,
+                        "total_chars": assembled.total_chars,
+                        "dropped_chunks": assembled.dropped_chunks,
+                    },
+                    ttl_seconds=cache_ttl,
+                )
+            except Exception:
+                logger.debug("Skipping retrieval cache write on Redis error")
+
+        return SearchResult(
+            query=query,
+            mode=mode,
+            results=deduped,
+            assembled=assembled,
+            cached=False,
+        )
