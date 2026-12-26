@@ -15,6 +15,8 @@ from difflore.core.config import Settings, get_settings
 from difflore.core.redis_client import CacheStore, get_redis_client
 from difflore.db.session import get_db
 from difflore.fix.service import FixService
+from difflore.pr.github import GitHubClient
+from difflore.pr.service import PrService
 from difflore.rag.embeddings import create_embedding_adapter
 from difflore.rag.qdrant_store import QdrantChunkStore
 from difflore.rag.retrieval import RetrievalService
@@ -107,5 +109,28 @@ def get_fix_service(
         retrieval_service=retrieval_service,
         llm=llm,
         storage=storage,
+        settings=settings,
+    )
+
+
+def get_github_client(settings: Settings = Depends(get_app_settings)) -> GitHubClient:
+    """Provide GitHub REST API client."""
+    token = settings.github_token.get_secret_value() if settings.github_token else None
+    return GitHubClient(token=token, api_base_url=settings.github_api_base_url)
+
+
+def get_pr_service(
+    retrieval_service: RetrievalService = Depends(get_retrieval_service),
+    llm: LLMAdapter = Depends(get_llm_adapter),
+    storage: ArtifactStorage = Depends(get_artifact_storage),
+    github_client: GitHubClient = Depends(get_github_client),
+    settings: Settings = Depends(get_app_settings),
+) -> PrService:
+    """Provide approval-gated /pr code change and pull request service."""
+    return PrService(
+        retrieval_service=retrieval_service,
+        llm=llm,
+        storage=storage,
+        github_client=github_client,
         settings=settings,
     )

@@ -102,6 +102,27 @@ curl -X POST http://localhost:8000/api/v1/fix \
 
 The Discord bot also registers `/fix` (`error_input`, optional `repository`, `branch`, `test_target`), returning the bug category, confidence, root cause, proposed diff preview, and targeted test plan.
 
+## Safe Code Changes & `/pr` Workflow (Milestone 6)
+
+Propose a controlled code change (e.g., adding retry logic) and require explicit user confirmation before creating a working branch, running pre/post tests in an isolated workspace, committing, and opening a GitHub PR:
+
+```bash
+# 1. Propose change (returns proposal_id and action bundle)
+curl -X POST http://localhost:8000/api/v1/pr/propose \
+  -H "Content-Type: application/json" \
+  -d '{"task": "Add retry logic to fetch_data", "repository": "debkrm/Difflore"}'
+
+# 2. Explicitly approve and execute (requires workspace member identity)
+curl -X POST http://localhost:8000/api/v1/pr/<proposal_id>/approve \
+  -H "Content-Type: application/json" \
+  -d '{"approved": true, "user_external_id": "discord:123456"}'
+
+# 3. Check proposal / execution status (workspace-scoped)
+curl "http://localhost:8000/api/v1/pr/<proposal_id>?workspace_id=<workspace_id>"
+```
+
+Set `GITHUB_TOKEN` (with repo push + pull request permissions) in `.env` for authenticated GitHub HTTPS pushes and PR creation. The Discord bot also registers `/pr` (`task`, optional `repository`, `branch`, `test_command`) with interactive **Approve & Run Tests** / **Reject** buttons. Every mutating tool (`write_file`, `apply_patch`, `run_tests`, `create_branch`, `git_commit`, `open_pull_request`) is gated on an approved `ActionApproval` record and persisted in `audit_events`.
+
 ## Local Development & Testing
 
 ```bash
