@@ -1,0 +1,82 @@
+[
+  {
+    "id": "bug-assert-01",
+    "expected_category": "assertion_test_failure",
+    "error_log": "FAILED tests/unit/test_billing.py::test_invoice_total - AssertionError: assert 105.0 == 110.0\nExpected 110.0, got 105.0"
+  },
+  {
+    "id": "bug-assert-02",
+    "expected_category": "assertion_test_failure",
+    "error_log": "Traceback (most recent call last):\n  File \"tests/unit/test_chunker.py\", line 42, in test_lines\n    assert chunk.end_line == 12\nAssertionError"
+  },
+  {
+    "id": "bug-type-01",
+    "expected_category": "type_error",
+    "error_log": "Traceback (most recent call last):\n  File \"src/difflore/rag/retrieval.py\", line 88, in search\n    return len(results) + 'items'\nTypeError: unsupported operand type(s) for +: 'int' and 'str'"
+  },
+  {
+    "id": "bug-type-02",
+    "expected_category": "type_error",
+    "error_log": "AttributeError: 'NoneType' object has no attribute 'strip'\nTypeError: expected str, got NoneType"
+  },
+  {
+    "id": "bug-dep-01",
+    "expected_category": "dependency_import_issue",
+    "error_log": "Traceback (most recent call last):\n  File \"src/difflore/bot/discord_bot.py\", line 12, in <module>\n    import websockets\nModuleNotFoundError: No module named 'websockets'"
+  },
+  {
+    "id": "bug-dep-02",
+    "expected_category": "dependency_import_issue",
+    "error_log": "ImportError: cannot import name 'is_secret_file' from 'difflore.rag.filters'"
+  },
+  {
+    "id": "bug-cfg-01",
+    "expected_category": "configuration_environment_issue",
+    "error_log": "KeyError: 'OPENAI_API_KEY'\nEnvironment variable OPENAI_API_KEY is not set in .env"
+  },
+  {
+    "id": "bug-cfg-02",
+    "expected_category": "configuration_environment_issue",
+    "error_log": "FileNotFoundError: [Errno 2] No such file or directory: 'config/settings.yaml'\nSettingsError: missing configuration file"
+  },
+  {
+    "id": "bug-timeout-01",
+    "expected_category": "timeout_performance_issue",
+    "error_log": "subprocess.TimeoutExpired: Command '['git', 'clone']' timed out after 120 seconds\nTimeoutError: deadline exceeded"
+  },
+  {
+    "id": "bug-timeout-02",
+    "expected_category": "timeout_performance_issue",
+    "error_log": "httpx.ReadTimeout: timed out after 60s waiting for Ollama response"
+  },
+  {
+    "id": "bug-auth-01",
+    "expected_category": "authentication_authorization_issue",
+    "error_log": "HTTP 401 Unauthorized: InvalidToken - JWT signature verification failed, token expired"
+  },
+  {
+    "id": "bug-auth-02",
+    "expected_category": "authentication_authorization_issue",
+    "error_log": "PermissionError: 403 Forbidden - invalid credentials for workspace"
+  },
+  {
+    "id": "bug-db-01",
+    "expected_category": "database_data_issue",
+    "error_log": "sqlalchemy.exc.IntegrityError: (sqlite3.IntegrityError) UNIQUE constraint failed: repositories.workspace_id, repositories.full_name"
+  },
+  {
+    "id": "bug-db-02",
+    "expected_category": "database_data_issue",
+    "error_log": "sqlalchemy.exc.OperationalError: (psycopg.OperationalError) relation \"code_chunks\" does not exist"
+  },
+  {
+    "id": "bug-unknown-01",
+    "expected_category": "unknown",
+    "error_log": "Something went wrong during processing. Please check logs."
+  },
+  {
+    "id": "bug-unknown-02",
+    "expected_category": "unknown",
+    "error_log": "Worker exited unexpectedly with status 1."
+  }
+]

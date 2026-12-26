@@ -1,0 +1,42 @@
+[
+  {
+    "id": "holdout-assert-01",
+    "expected_category": "assertion_test_failure",
+    "error_log": "pytest failed: AssertionError: expected status 200, got 500 in test_health"
+  },
+  {
+    "id": "holdout-type-01",
+    "expected_category": "type_error",
+    "error_log": "TypeError: argument of type 'NoneType' is not iterable in parser.py"
+  },
+  {
+    "id": "holdout-dep-01",
+    "expected_category": "dependency_import_issue",
+    "error_log": "Error: Cannot find module '@difflore/sdk' (ERR_MODULE_NOT_FOUND)"
+  },
+  {
+    "id": "holdout-cfg-01",
+    "expected_category": "configuration_environment_issue",
+    "error_log": "SettingsError: environment variable DATABASE_URL is missing or empty"
+  },
+  {
+    "id": "holdout-timeout-01",
+    "expected_category": "timeout_performance_issue",
+    "error_log": "504 Gateway Time-out: upstream request timed out after 30s"
+  },
+  {
+    "id": "holdout-auth-01",
+    "expected_category": "authentication_authorization_issue",
+    "error_log": "HTTP 401 Unauthorized: invalid_api_key provided in Authorization header"
+  },
+  {
+    "id": "holdout-db-01",
+    "expected_category": "database_data_issue",
+    "error_log": "psycopg.errors.ForeignKeyViolation: foreign key constraint violated on table messages"
+  },
+  {
+    "id": "holdout-unknown-01",
+    "expected_category": "unknown",
+    "error_log": "Process terminated unexpectedly with no stack trace."
+  }
+]
