@@ -93,6 +93,25 @@ services:
       api:
         condition: service_healthy
 
+  bot:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.bot
+    profiles:
+      - bot
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      DIFFLORE_ENV: ${DIFFLORE_ENV:-development}
+      DIFFLORE_LOG_LEVEL: ${DIFFLORE_LOG_LEVEL:-INFO}
+      DIFFLORE_API_BASE_URL: http://api:8000
+      DISCORD_BOT_TOKEN: ${DISCORD_BOT_TOKEN:-}
+      DISCORD_APPLICATION_ID: ${DISCORD_APPLICATION_ID:-}
+    depends_on:
+      api:
+        condition: service_healthy
+
 volumes:
   postgres_data:
   redis_data:

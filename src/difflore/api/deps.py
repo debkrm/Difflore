@@ -9,6 +9,8 @@ from qdrant_client import QdrantClient
 from redis import Redis
 from sqlalchemy.orm import Session
 
+from difflore.agent.ask_service import AskService
+from difflore.agent.llm import LLMAdapter, create_llm_adapter
 from difflore.core.config import Settings, get_settings
 from difflore.core.redis_client import CacheStore, get_redis_client
 from difflore.db.session import get_db
@@ -77,3 +79,17 @@ def get_retrieval_service(
         embedding_dimension=embedder.dimension,
     )
     return RetrievalService(store=store, embedder=embedder, cache=cache, settings=settings)
+
+
+def get_llm_adapter(settings: Settings = Depends(get_app_settings)) -> LLMAdapter:
+    """Provide configured LLM adapter."""
+    return create_llm_adapter(settings)
+
+
+def get_ask_service(
+    retrieval_service: RetrievalService = Depends(get_retrieval_service),
+    llm: LLMAdapter = Depends(get_llm_adapter),
+    settings: Settings = Depends(get_app_settings),
+) -> AskService:
+    """Provide read-only /ask agent service."""
+    return AskService(retrieval_service=retrieval_service, llm=llm, settings=settings)

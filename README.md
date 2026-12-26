@@ -60,6 +60,36 @@ python -m difflore.rag.cli index --repository-id <REPO_ID> --clone-url https://g
 python -m difflore.rag.cli reindex --repository-id <REPO_ID> --clone-url https://github.com/debkrm/Difflore.git --branch main
 ```
 
+## Read-Only `/ask` Agent & Discord Gateway Bot (Milestone 4)
+
+Query an indexed repository via the synchronous or SSE streaming API:
+
+```bash
+# Synchronous /ask
+curl -X POST http://localhost:8000/api/v1/ask \
+  -H "Content-Type: application/json" \
+  -d '{"question": "How does health check work?", "repository": "debkrm/Difflore"}'
+
+# Streaming SSE /ask
+curl -N -X POST http://localhost:8000/api/v1/ask/stream \
+  -H "Content-Type: application/json" \
+  -d '{"question": "How does health check work?", "repository": "debkrm/Difflore"}'
+```
+
+To run the Discord Gateway `/ask` bot:
+
+1. Set `DISCORD_BOT_TOKEN` and `DISCORD_APPLICATION_ID` in `.env`.
+2. Start either via Docker Compose (`bot` profile) or locally:
+
+```bash
+# Docker Compose (connects to http://api:8000)
+docker compose --profile bot up --build
+
+# Or locally against a running API
+difflore-bot
+# or: python -m difflore.bot.discord_bot
+```
+
 ## Local Development & Testing
 
 ```bash
