@@ -44,9 +44,20 @@ class Settings(BaseSettings):
     llm_provider: str = Field(default="ollama")
     ollama_base_url: str = Field(default="http://host.docker.internal:11434")
     ollama_model: str = Field(default="llama3.1:8b")
+    openai_model: str = Field(default="gpt-4o-mini")
+    anthropic_model: str = Field(default="claude-3-5-sonnet-latest")
+    llm_request_timeout_seconds: float = Field(default=60.0, gt=1.0)
     embedding_provider: str = Field(default="hash")
     embedding_model: str = Field(default="BAAI/bge-small-en-v1.5")
     embedding_dimension: int | None = Field(default=None, ge=16)
+
+    # Read-Only Agent & /ask (Milestone 4)
+    agent_max_steps: int = Field(default=6, ge=1, le=20)
+    agent_token_budget: int = Field(default=12000, ge=500)
+    agent_tool_timeout_seconds: float = Field(default=5.0, gt=0.1)
+    agent_tool_max_output_bytes: int = Field(default=32768, ge=512)
+    agent_memory_max_messages: int = Field(default=20, ge=2, le=100)
+    search_web_enabled: bool = Field(default=False)
 
     # Retrieval & Caching (Milestone 3)
     retrieval_default_top_k: int = Field(default=8, ge=1, le=100)
@@ -61,6 +72,7 @@ class Settings(BaseSettings):
     # Discord Gateway Bot
     discord_bot_token: SecretStr | None = Field(default=None)
     discord_application_id: str | None = Field(default=None)
+    difflore_api_base_url: str = Field(default="http://127.0.0.1:8000")
 
     # GitHub Integration
     github_token: SecretStr | None = Field(default=None)

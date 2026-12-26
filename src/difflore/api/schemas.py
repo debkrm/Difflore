@@ -239,3 +239,59 @@ class EmbeddingSyncResponse(BaseModel):
     repository_id: uuid.UUID
     branch_id: uuid.UUID | None = None
     synced_chunks: int
+
+
+class AskRequest(BaseModel):
+    """Request body for `/api/v1/ask` and `/api/v1/ask/stream`."""
+
+    question: str = Field(min_length=1, max_length=4000)
+    workspace_id: uuid.UUID | None = None
+    repository_id: uuid.UUID | None = None
+    repository: str | None = Field(default=None, max_length=256)
+    branch: str | None = Field(default=None, max_length=256)
+    path_filter: str | None = Field(default=None, max_length=512)
+    user_id: uuid.UUID | None = None
+    user_external_id: str | None = Field(default=None, max_length=128)
+    conversation_id: uuid.UUID | None = None
+    channel_id: str | None = Field(default=None, max_length=128)
+
+
+class AskToolCallSummary(BaseModel):
+    """Summary of a read-only tool call executed during `/ask`."""
+
+    step: int
+    tool_name: str
+    arguments: dict[str, Any]
+    thought: str
+
+
+class AskResponse(BaseModel):
+    """Response body for `POST /api/v1/ask`."""
+
+    request_id: str
+    conversation_id: uuid.UUID
+    workspace_id: uuid.UUID
+    repository_id: uuid.UUID
+    repository: str
+    branch: str
+    commit_sha: str | None = None
+    answer: str
+    confidence: Literal["high", "medium", "low"]
+    status: str
+    steps_used: int
+    tokens_used: int
+    citations: list[ChunkCitationResponse]
+    tool_calls: list[AskToolCallSummary]
+
+
+class ConversationMessageResponse(BaseModel):
+    """Serialized message in a persisted conversation."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    conversation_id: uuid.UUID
+    role: str
+    content: str
+    metadata_json: dict[str, Any]
+    created_at: datetime
