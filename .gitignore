@@ -21,6 +21,7 @@ htmlcov/
 .env
 .env.*
 !.env.example
+LOCAL_RUNBOOK.md
 
 # Local runtime artifacts and databases
 artifacts/*

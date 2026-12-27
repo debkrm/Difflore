@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import concurrent.futures
 import json
+import logging
 import re
 import threading
 from collections.abc import Callable
@@ -11,9 +12,12 @@ from dataclasses import asdict, dataclass, field
 from typing import Any, Literal
 
 from difflore.agent.llm import LLMAdapter, LLMMessage
+from difflore.rag.qdrant_store import RetrievalFilters
 from difflore.rag.retrieval import ChunkCitation
 from difflore.tools.base import ToolExecutionContext, ToolResult
 from difflore.tools.registry import ReadOnlyToolRegistry
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -200,6 +204,40 @@ class ReadOnlyAgentOrchestrator:
         messages.append(LLMMessage(role="user", content=question))
 
         seen_citations: dict[tuple[str, int, int], ChunkCitation] = {}
+
+        if ctx.retrieval_service is not None:
+            try:
+                budget = min(ctx.settings.retrieval_context_char_budget, 4000)
+                initial_search = ctx.retrieval_service.search(
+                    question,
+                    mode="hybrid",
+                    top_k=4,
+                    rerank=True,
+                    char_budget=budget,
+                    filters=RetrievalFilters(
+                        repository_id=str(ctx.repository_id),
+                        branch_id=str(ctx.branch_id) if ctx.branch_id else None,
+                        branch_name=ctx.branch_name,
+                    ),
+                )
+                if initial_search.results:
+                    for cite in initial_search.assembled.citations:
+                        seen_citations[(cite.file_path, cite.start_line, cite.end_line)] = cite
+                    state.retrieved_context = list(seen_citations.values())
+                    wrapped_ctx = wrap_untrusted_data(
+                        "initial_retrieval",
+                        initial_search.assembled.context_text,
+                    )
+                    messages[-1] = LLMMessage(
+                        role="user",
+                        content=f"{question}\n\nInitial Grounded Context:\n{wrapped_ctx}",
+                    )
+            except Exception:  # noqa: BLE001
+                logger.warning(
+                    "Initial retrieval seeding failed; continuing without seeded context",
+                    extra={"request_id": ctx.request_id},
+                    exc_info=True,
+                )
 
         for step in range(1, self._max_steps + 1):
             if cancel_event is not None and cancel_event.is_set():

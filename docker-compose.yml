@@ -50,6 +50,8 @@ services:
       QDRANT_URL: ${QDRANT_URL:-http://qdrant:6333}
       RQ_QUEUE_NAME: ${RQ_QUEUE_NAME:-difflore-default}
       ARTIFACT_STORAGE_PATH: /app/artifacts
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     ports:
       - "${DIFFLORE_API_PORT:-8000}:8000"
     volumes:
@@ -83,6 +85,8 @@ services:
       QDRANT_URL: ${QDRANT_URL:-http://qdrant:6333}
       RQ_QUEUE_NAME: ${RQ_QUEUE_NAME:-difflore-default}
       ARTIFACT_STORAGE_PATH: /app/artifacts
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     volumes:
       - ./artifacts:/app/artifacts
     depends_on:

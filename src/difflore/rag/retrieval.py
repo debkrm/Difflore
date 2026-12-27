@@ -158,8 +158,13 @@ def assemble_context(
         block = f"{header}\n```{chunk.language}\n{chunk.content}\n```"
         sep_len = 2 if parts else 0
         if used_chars + sep_len + len(block) > char_budget:
-            dropped += 1
-            continue
+            if not parts and char_budget >= 200:
+                max_content = max(60, char_budget - len(header) - len(chunk.language) - 28)
+                trimmed = chunk.content[:max_content].rstrip()
+                block = f"{header}\n```{chunk.language}\n{trimmed}\n... (truncated)\n```"
+            else:
+                dropped += 1
+                continue
         parts.append(block)
         used_chars += sep_len + len(block)
         citations.append(
