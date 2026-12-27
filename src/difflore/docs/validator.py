@@ -114,10 +114,11 @@ def validate_docs_diff(
     if require_citations and all_added_lines:
         joined = "\n".join(all_added_lines)
         cited_matches = list(_CITED_PATH_RE.finditer(joined))
-        if not cited_matches and not _CITATION_WORD_RE.search(joined):
+        source_cites = [m for m in cited_matches if m.group(1) not in base.touched_files]
+        if not source_cites and not _CITATION_WORD_RE.search(joined):
             errors.append(
                 "Generated documentation must include grounded source citations "
-                "(file paths or References)"
+                "(source file paths other than the edited target doc)"
             )
         elif indexed_files is not None:
             for match in cited_matches:

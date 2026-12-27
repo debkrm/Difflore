@@ -163,8 +163,9 @@ def test_reconstruct_multi_section_readme_preserves_blank_lines_for_validation()
         " ## Local Development\n"
         " \n"
         " Run pytest.\n"
-        "+See `README.md#L1`.\n"
+        "+See `src/app.py#L1`.\n"
     )
+    reconstructed["src/app.py"] = "def main():\n    pass\n"
     res = validate_docs_diff(
         later_section_diff,
         indexed_files=reconstructed,

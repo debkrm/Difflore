@@ -14,10 +14,13 @@ from sqlalchemy.orm import sessionmaker
 from difflore.agent.llm import DeterministicLLMAdapter, LLMMessage, LLMResponse
 from difflore.agent.orchestrator import ReadOnlyAgentOrchestrator
 from difflore.core.config import Settings
+from difflore.core.errors import ValidationError
 from difflore.db.base import Base
 from difflore.db.models import Branch, CodeChunk, IndexedFile, Repository, User, Workspace
-from difflore.docs.service import DocsProposeParams, DocsService
-from difflore.rag.retrieval import ChunkCitation
+from difflore.docs.service import DocsProposeParams, DocsService, _parse_docs_json
+from difflore.docs.validator import validate_docs_diff
+from difflore.rag.qdrant_store import RetrievedChunk
+from difflore.rag.retrieval import ChunkCitation, assemble_context
 from difflore.storage.local import LocalArtifactStorage
 from difflore.tools.base import ToolExecutionContext
 from difflore.tools.fix_tools import DiscoverTestsInput, run_discover_tests
@@ -280,9 +283,9 @@ def test_docs_service_compacts_prompt_but_preserves_full_discovery_artifact(
         "\n\nRetrieved Context:", 1
     )[0]
     prompt_summary = json.loads(summary_json_text)
-    assert len(prompt_summary["routes"]) == 40
+    assert len(prompt_summary["routes"]) == 5
     assert prompt_summary["routes_total"] == 45
-    assert len(prompt_summary["symbol_links"]) == 20
+    assert len(prompt_summary["symbol_links"]) == 3
     assert prompt_summary["symbol_links_total"] == 45
     assert prompt_summary["truncated"] is True
 
@@ -293,3 +296,368 @@ def test_docs_service_compacts_prompt_but_preserves_full_discovery_artifact(
     )
     assert len(artifact_discovery["routes"]) == 45
     assert len(artifact_discovery["symbol_links"]) == 45
+
+
+def test_docs_service_append_markdown_fallback_builds_valid_diff(tmp_path: Path) -> None:
+    engine = create_engine("sqlite:///:memory:", future=True)
+    Base.metadata.create_all(engine)
+    session_factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+
+    readme_text = "# Demo\n\nInitial README.\n"
+    route_code = '@router.get("/ping")\ndef ping():\n    return "ok"\n'
+
+    citation = ChunkCitation(
+        chunk_id="c1",
+        repository="acme/demo",
+        branch="main",
+        commit_sha="abc12345",
+        file_path="src/routes.py",
+        symbol_name="ping",
+        symbol_type="function",
+        start_line=1,
+        end_line=3,
+        score=0.9,
+    )
+
+    class _FakeRetrieval:
+        def search(self, query: str, **kwargs: object) -> SimpleNamespace:
+            return SimpleNamespace(
+                results=[SimpleNamespace(chunk_id="c1")],
+                assembled=SimpleNamespace(context_text=route_code, citations=[citation]),
+            )
+
+    llm = DeterministicLLMAdapter(
+        scripted_responses=[
+            json.dumps(
+                {
+                    "append_markdown": "## API\n\nAdded `GET /ping` endpoint.",
+                    "summary": "Document /ping endpoint",
+                }
+            )
+        ]
+    )
+    storage = LocalArtifactStorage(tmp_path / "artifacts")
+    svc = DocsService(
+        retrieval_service=_FakeRetrieval(),
+        llm=llm,
+        storage=storage,
+        settings=Settings(_env_file=None, artifact_storage_path=tmp_path / "artifacts"),
+    )
+
+    with session_factory() as db:
+        user = User(external_id="discord:u2", username="u2", display_name="U2")
+        db.add(user)
+        db.flush()
+        ws = Workspace(name="ws2", slug="ws2", owner_user_id=user.id)
+        db.add(ws)
+        db.flush()
+        repo = Repository(
+            workspace_id=ws.id,
+            provider="github",
+            owner="acme",
+            name="demo2",
+            full_name="acme/demo2",
+            default_branch="main",
+        )
+        db.add(repo)
+        db.flush()
+        branch = Branch(repository_id=repo.id, name="main")
+        db.add(branch)
+        db.flush()
+
+        routes_file = IndexedFile(
+            repository_id=repo.id,
+            branch_id=branch.id,
+            commit_sha="abc12345",
+            file_path="src/routes.py",
+            content_sha256="a" * 64,
+            language="python",
+            size_bytes=len(route_code),
+            line_count=3,
+            status="indexed",
+            chunk_count=1,
+        )
+        readme_file = IndexedFile(
+            repository_id=repo.id,
+            branch_id=branch.id,
+            commit_sha="abc12345",
+            file_path="README.md",
+            content_sha256="b" * 64,
+            language="markdown",
+            size_bytes=len(readme_text),
+            line_count=3,
+            status="indexed",
+            chunk_count=1,
+        )
+        db.add_all([routes_file, readme_file])
+        db.flush()
+        db.add(
+            CodeChunk(
+                indexed_file_id=readme_file.id,
+                repository_id=repo.id,
+                branch_id=branch.id,
+                commit_sha="abc12345",
+                file_path="README.md",
+                chunk_index=0,
+                symbol_name="README.md",
+                symbol_type="document",
+                language="markdown",
+                start_line=1,
+                end_line=3,
+                content=readme_text,
+                content_sha256="b" * 64,
+            )
+        )
+        db.commit()
+
+        storage.write_bytes(f"repos/{repo.id}/{branch.id}/files/README.md", readme_text.encode())
+        storage.write_bytes(f"repos/{repo.id}/{branch.id}/files/src/routes.py", route_code.encode())
+
+        proposal = svc.propose_docs(
+            db,
+            DocsProposeParams(
+                target="README.md",
+                request_id="req-append-1",
+                workspace_id=ws.id,
+                repository_id=repo.id,
+                user_id=user.id,
+            ),
+        )
+
+    assert proposal.status == "awaiting_approval"
+    assert proposal.touched_files == ["README.md"]
+    assert "GET /ping" in proposal.proposed_diff
+    assert "src/routes.py#L1-L3" in proposal.proposed_diff
+
+
+def test_docs_service_rejects_malformed_json_and_unbalanced_fences_and_sanitizes_citations(
+    tmp_path: Path,
+) -> None:
+    engine = create_engine("sqlite:///:memory:", future=True)
+    Base.metadata.create_all(engine)
+    session_factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+
+    readme_text = "# Demo\n\nInitial README.\n"
+    route_code = '@router.get("/ping")\ndef ping():\n    return "ok"\n'
+
+    citation = ChunkCitation(
+        chunk_id="c1",
+        repository="acme/demo",
+        branch="main",
+        commit_sha="abc12345",
+        file_path="src/routes.py",
+        symbol_name="ping",
+        symbol_type="function",
+        start_line=1,
+        end_line=3,
+        score=0.9,
+    )
+
+    class _FakeRetrieval:
+        def search(self, query: str, **kwargs: object) -> SimpleNamespace:
+            return SimpleNamespace(
+                results=[SimpleNamespace(chunk_id="c1")],
+                assembled=SimpleNamespace(context_text=route_code, citations=[citation]),
+            )
+
+    llm = DeterministicLLMAdapter(
+        scripted_responses=[
+            "",
+            '```json\n{"append_markdown": "truncated',
+            json.dumps({"append_markdown": "## API\n```python\nprint('unclosed')"}),
+            json.dumps(
+                {
+                    "append_markdown": (
+                        "## API\n\nSee `does/not/exist.js#L9` and `implementation.md`."
+                    ),
+                    "summary": "Document API",
+                }
+            ),
+        ]
+    )
+    storage = LocalArtifactStorage(tmp_path / "artifacts")
+    svc = DocsService(
+        retrieval_service=_FakeRetrieval(),
+        llm=llm,
+        storage=storage,
+        settings=Settings(_env_file=None, artifact_storage_path=tmp_path / "artifacts"),
+    )
+
+    with session_factory() as db:
+        user = User(external_id="discord:u3", username="u3", display_name="U3")
+        db.add(user)
+        db.flush()
+        ws = Workspace(name="ws3", slug="ws3", owner_user_id=user.id)
+        db.add(ws)
+        db.flush()
+        repo = Repository(
+            workspace_id=ws.id,
+            provider="github",
+            owner="acme",
+            name="demo3",
+            full_name="acme/demo3",
+            default_branch="main",
+        )
+        db.add(repo)
+        db.flush()
+        branch = Branch(repository_id=repo.id, name="main")
+        db.add(branch)
+        db.flush()
+
+        routes_file = IndexedFile(
+            repository_id=repo.id,
+            branch_id=branch.id,
+            commit_sha="abc12345",
+            file_path="src/routes.py",
+            content_sha256="a" * 64,
+            language="python",
+            size_bytes=len(route_code),
+            line_count=3,
+            status="indexed",
+            chunk_count=1,
+        )
+        readme_file = IndexedFile(
+            repository_id=repo.id,
+            branch_id=branch.id,
+            commit_sha="abc12345",
+            file_path="README.md",
+            content_sha256="b" * 64,
+            language="markdown",
+            size_bytes=len(readme_text),
+            line_count=3,
+            status="indexed",
+            chunk_count=1,
+        )
+        db.add_all([routes_file, readme_file])
+        db.flush()
+        db.add(
+            CodeChunk(
+                indexed_file_id=readme_file.id,
+                repository_id=repo.id,
+                branch_id=branch.id,
+                commit_sha="abc12345",
+                file_path="README.md",
+                chunk_index=0,
+                symbol_name="README.md",
+                symbol_type="document",
+                language="markdown",
+                start_line=1,
+                end_line=3,
+                content=readme_text,
+                content_sha256="b" * 64,
+            )
+        )
+        db.commit()
+
+        storage.write_bytes(f"repos/{repo.id}/{branch.id}/files/README.md", readme_text.encode())
+        storage.write_bytes(f"repos/{repo.id}/{branch.id}/files/src/routes.py", route_code.encode())
+
+        # 0. Empty LLM output is rejected
+        with pytest.raises(ValidationError, match="valid unified_diff or append_markdown"):
+            svc.propose_docs(
+                db,
+                DocsProposeParams(
+                    target="README.md",
+                    request_id="req-empty-1",
+                    workspace_id=ws.id,
+                    repository_id=repo.id,
+                    user_id=user.id,
+                ),
+            )
+
+        # 1. Truncated/malformed JSON uses deterministic grounded fallback (never raw JSON)
+        fallback_prop = svc.propose_docs(
+            db,
+            DocsProposeParams(
+                target="README.md",
+                request_id="req-malformed-1",
+                workspace_id=ws.id,
+                repository_id=repo.id,
+                user_id=user.id,
+            ),
+        )
+        assert fallback_prop.status == "awaiting_approval"
+        assert "```json" not in fallback_prop.proposed_diff
+        assert '"append_markdown"' not in fallback_prop.proposed_diff
+        assert "src/routes.py#L1-L3" in fallback_prop.proposed_diff
+
+        # 2. Unbalanced fence is rejected instead of auto-closed
+        with pytest.raises(ValidationError, match="unbalanced fenced code block"):
+            svc.propose_docs(
+                db,
+                DocsProposeParams(
+                    target="README.md",
+                    request_id="req-fence-1",
+                    workspace_id=ws.id,
+                    repository_id=repo.id,
+                    user_id=user.id,
+                ),
+            )
+
+        # 3. Non-indexed citation paths are stripped and replaced with verified Sources
+        proposal = svc.propose_docs(
+            db,
+            DocsProposeParams(
+                target="README.md",
+                request_id="req-sanitize-1",
+                workspace_id=ws.id,
+                repository_id=repo.id,
+                user_id=user.id,
+            ),
+        )
+        assert proposal.status == "awaiting_approval"
+        assert "does/not/exist.js" not in proposal.proposed_diff
+        assert "implementation.md" not in proposal.proposed_diff
+        assert "src/routes.py#L1-L3" in proposal.proposed_diff
+
+
+def test_parse_docs_json_handles_nested_braces_in_route_paths() -> None:
+    raw = (
+        "Here is the JSON:\n```json\n"
+        '{"append_markdown": "Use `GET /jobs/{job_id}`", "summary": "ok"}\n```'
+    )
+    parsed = _parse_docs_json(raw)
+    assert parsed["append_markdown"] == "Use `GET /jobs/{job_id}`"
+    assert parsed["summary"] == "ok"
+
+
+def test_assemble_context_trims_oversized_first_chunk_to_preserve_citations() -> None:
+    large_chunk = RetrievedChunk(
+        chunk_id="c-big",
+        repository_id="r1",
+        repo_full_name="acme/demo",
+        branch_id="b1",
+        branch_name="main",
+        commit_sha="abc12345",
+        file_path="src/big.py",
+        symbol_name="big_fn",
+        symbol_type="function",
+        language="python",
+        start_line=1,
+        end_line=200,
+        content="x = 1\n" * 500,
+        score=0.9,
+        source_mode="hybrid",
+    )
+    assembled = assemble_context([large_chunk], char_budget=1000)
+    assert len(assembled.citations) == 1
+    assert assembled.citations[0].file_path == "src/big.py"
+    assert "... (truncated)" in assembled.context_text
+
+
+def test_validate_docs_diff_does_not_accept_target_doc_as_only_citation() -> None:
+    diff = (
+        "--- a/README.md\n"
+        "+++ b/README.md\n"
+        "@@ -1,2 +1,3 @@\n"
+        " # Demo\n"
+        " Text.\n"
+        "+## Documentation Sync Notes (`README.md`)\n"
+    )
+    res = validate_docs_diff(
+        diff,
+        indexed_files={"README.md": "# Demo\nText.\n"},
+        require_citations=True,
+    )
+    assert res.valid is False
+    assert any("grounded source citations" in err for err in res.errors)
