@@ -46,7 +46,7 @@ class Settings(BaseSettings):
     ollama_model: str = Field(default="llama3.1:8b")
     openai_model: str = Field(default="gpt-4o-mini")
     anthropic_model: str = Field(default="claude-3-5-sonnet-latest")
-    llm_request_timeout_seconds: float = Field(default=60.0, gt=1.0)
+    llm_request_timeout_seconds: float = Field(default=120.0, gt=1.0)
     embedding_provider: str = Field(default="hash")
     embedding_model: str = Field(default="BAAI/bge-small-en-v1.5")
     embedding_dimension: int | None = Field(default=None, ge=16)

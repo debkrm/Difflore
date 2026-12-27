@@ -236,6 +236,31 @@ class DocsService:
             discovery=discovery,
         )
         discovery_dict = discovery.to_dict()
+        discovery_prompt_summary = {
+            "routes": discovery_dict["routes"][:40],
+            "routes_total": len(discovery_dict["routes"]),
+            "schemas": discovery_dict["schemas"][:30],
+            "schemas_total": len(discovery_dict["schemas"]),
+            "symbol_links": discovery_dict["symbol_links"][:20],
+            "symbol_links_total": len(discovery_dict["symbol_links"]),
+            "existing_doc_files": discovery_dict["existing_doc_files"][:20],
+            "missing_routes": discovery_dict["missing_routes"][:30],
+            "missing_routes_total": len(discovery_dict["missing_routes"]),
+            "stale_routes": discovery_dict["stale_routes"][:30],
+            "stale_routes_total": len(discovery_dict["stale_routes"]),
+            "missing_schemas": discovery_dict["missing_schemas"][:30],
+            "missing_schemas_total": len(discovery_dict["missing_schemas"]),
+            "missing_sections": discovery_dict["missing_sections"],
+            "truncated": (
+                len(discovery_dict["routes"]) > 40
+                or len(discovery_dict["schemas"]) > 30
+                or len(discovery_dict["symbol_links"]) > 20
+                or len(discovery_dict["existing_doc_files"]) > 20
+                or len(discovery_dict["missing_routes"]) > 30
+                or len(discovery_dict["stale_routes"]) > 30
+                or len(discovery_dict["missing_schemas"]) > 30
+            ),
+        }
 
         query = f"{params.target} {params.instructions or ''}".strip()
         search_res = self._retrieval.search(
@@ -276,7 +301,7 @@ class DocsService:
                     f"Target: {params.target}\n"
                     f"Instructions: {params.instructions or 'Update documentation to match code'}\n"
                     f"Repository: {repo.full_name} (base branch: {branch.name})\n\n"
-                    f"Discovery Report:\n{json.dumps(discovery_dict, indent=2)}\n\n"
+                    f"Discovery Summary:\n{json.dumps(discovery_prompt_summary, indent=2)}\n\n"
                     f"Retrieved Context:\n{context_block}"
                 ),
             ),

@@ -14,6 +14,18 @@ from difflore.storage.local import LocalArtifactStorage
 from difflore.tools.base import ToolExecutionContext, ToolResult, ToolSpec, redact_secrets
 from difflore.tools.registry import ReadOnlyToolRegistry, build_readonly_tool_registry
 
+_NON_TEST_FILENAMES = {"__init__.py", "conftest.py", ".gitkeep"}
+_TEST_CODE_EXTENSIONS = {".py", ".js", ".ts", ".jsx", ".tsx"}
+
+
+def _is_runnable_test_file(rel: Path) -> bool:
+    if not is_test_file(rel):
+        return False
+    lower_name = rel.name.lower()
+    if lower_name in _NON_TEST_FILENAMES:
+        return False
+    return rel.suffix.lower() in _TEST_CODE_EXTENSIONS
+
 
 def _collect_test_files(ctx: ToolExecutionContext, *, limit: int = 500) -> list[str]:
     files: list[str] = []
@@ -28,7 +40,7 @@ def _collect_test_files(ctx: ToolExecutionContext, *, limit: int = 500) -> list[
             )
             if ignored:
                 continue
-            if is_test_file(rel):
+            if _is_runnable_test_file(rel):
                 files.append(rel.as_posix())
                 if len(files) >= limit:
                     break
@@ -40,7 +52,7 @@ def _collect_test_files(ctx: ToolExecutionContext, *, limit: int = 500) -> list[
             stmt = stmt.where(IndexedFile.branch_id == ctx.branch_id)
         stmt = stmt.order_by(IndexedFile.file_path.asc())
         for fp in ctx.db.scalars(stmt).all():
-            if is_test_file(Path(fp)):
+            if _is_runnable_test_file(Path(fp)):
                 files.append(fp)
                 if len(files) >= limit:
                     break
