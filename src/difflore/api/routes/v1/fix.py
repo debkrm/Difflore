@@ -2,13 +2,18 @@
 
 from __future__ import annotations
 
+import time
 from dataclasses import asdict
 
 from fastapi import APIRouter, Depends, Request
 from sqlalchemy.orm import Session
 
-from difflore.api.deps import get_db_session, get_fix_service
+from difflore.agent.llm import estimate_tokens
+from difflore.api.deps import get_app_settings, get_db_session, get_fix_service
 from difflore.api.schemas import ChunkCitationResponse, FixRequest, FixResponse
+from difflore.core.auth import Principal, get_optional_principal, require_workspace_role
+from difflore.core.config import Settings
+from difflore.core.cost import active_llm_model, record_usage
 from difflore.core.logging import request_id_var
 from difflore.fix.service import FixRequestParams, FixService
 
@@ -21,9 +26,14 @@ def diagnose_bug_proposal(
     request: Request,
     db: Session = Depends(get_db_session),
     fix_service: FixService = Depends(get_fix_service),
+    settings: Settings = Depends(get_app_settings),
+    principal: Principal | None = Depends(get_optional_principal),
 ) -> FixResponse:
     """Diagnose a failure and propose a statically validated unified diff without applying it."""
+    if body.workspace_id is not None:
+        require_workspace_role(db, body.workspace_id, principal, min_role="viewer")
     req_id = getattr(request.state, "request_id", None) or request_id_var.get()
+    started = time.perf_counter()
     res = fix_service.diagnose(
         db,
         FixRequestParams(
@@ -34,9 +44,27 @@ def diagnose_bug_proposal(
             repository_full_name=body.repository,
             branch_name=body.branch,
             test_target=body.test_target,
-            user_id=body.user_id,
+            user_id=body.user_id or (principal.user_id if principal else None),
             user_external_id=body.user_external_id,
         ),
+    )
+    latency_ms = int((time.perf_counter() - started) * 1000)
+    prompt_tokens = estimate_tokens(body.error_input) + len(res.citations) * 250
+    completion_tokens = estimate_tokens(res.root_cause) + estimate_tokens(res.proposed_diff)
+    record_usage(
+        db,
+        task_type="fix",
+        provider=settings.llm_provider,
+        model=active_llm_model(settings),
+        prompt_tokens=prompt_tokens,
+        completion_tokens=completion_tokens,
+        tool_calls_count=len(res.citations),
+        latency_ms=latency_ms,
+        workspace_id=res.workspace_id,
+        user_id=body.user_id or (principal.user_id if principal else None),
+        repository_id=res.repository_id,
+        commit_sha=res.commit_sha,
+        request_id=req_id,
     )
     return FixResponse(
         request_id=res.request_id,

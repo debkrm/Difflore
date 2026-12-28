@@ -148,3 +148,35 @@ class JobQueueService:
         session.commit()
         session.refresh(job)
         return job
+
+    def list_dlq_jobs(
+        self, session: Session, *, limit: int = 50, offset: int = 0
+    ) -> list[IndexingJob]:
+        """List jobs that have been dead-lettered after exhausting retries."""
+        stmt = (
+            select(IndexingJob)
+            .where(IndexingJob.status == JobStatus.DEAD_LETTERED.value)
+            .order_by(IndexingJob.dead_lettered_at.desc(), IndexingJob.created_at.desc())
+            .limit(limit)
+            .offset(offset)
+        )
+        return list(session.scalars(stmt).all())
+
+    def replay_dlq_job(self, session: Session, job_id: uuid.UUID) -> IndexingJob:
+        """Replay a dead-lettered job by resetting attempts and re-enqueuing it."""
+        job = self.get_job(session, job_id)
+        if job.status != JobStatus.DEAD_LETTERED.value:
+            raise ConflictError(
+                "Only dead-lettered jobs can be replayed",
+                details={"job_id": str(job.id), "status": job.status},
+            )
+        job.status = JobStatus.QUEUED.value
+        job.attempts = 0
+        job.error_message = None
+        job.dead_lettered_at = None
+        job.next_retry_at = None
+        job.completed_at = None
+        session.commit()
+
+        replay_rq_id = f"difflore-{job.id}-replay-{uuid.uuid4().hex[:8]}"
+        return self._enqueue_or_fail(session, job, rq_job_id=replay_rq_id)

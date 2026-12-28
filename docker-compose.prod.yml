@@ -1,0 +1,168 @@
+# Production Docker Compose configuration for Difflore.
+# Usage:
+#   docker compose -f docker-compose.yml -f docker-compose.prod.yml --profile proxy up -d
+#   docker compose -f docker-compose.yml -f docker-compose.prod.yml --profile proxy --profile bot up -d
+
+services:
+  postgres:
+    restart: unless-stopped
+    ports: !reset []
+    deploy:
+      resources:
+        limits:
+          cpus: "2.0"
+          memory: 2G
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
+
+  redis:
+    restart: unless-stopped
+    ports: !reset []
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "512mb", "--maxmemory-policy", "noeviction"]
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 768M
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  qdrant:
+    restart: unless-stopped
+    ports: !reset []
+    deploy:
+      resources:
+        limits:
+          cpus: "2.0"
+          memory: 4G
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
+
+  api:
+    restart: unless-stopped
+    ports: !reset []
+    expose:
+      - "8000"
+    environment:
+      DIFFLORE_ENV: production
+      DIFFLORE_LOG_LEVEL: ${DIFFLORE_LOG_LEVEL:-INFO}
+      AUTH_ENABLED: "true"
+      AUTH_BOOTSTRAP_SECRET: ${AUTH_BOOTSTRAP_SECRET:-}
+      SECRETS_DIR: /run/secrets
+    volumes:
+      - ./artifacts:/app/artifacts
+      - ./secrets:/run/secrets:ro
+    security_opt:
+      - no-new-privileges:true
+    deploy:
+      resources:
+        limits:
+          cpus: "2.0"
+          memory: 2G
+    logging:
+      driver: json-file
+      options:
+        max-size: "50m"
+        max-file: "5"
+
+  worker:
+    restart: unless-stopped
+    environment:
+      DIFFLORE_ENV: production
+      DIFFLORE_LOG_LEVEL: ${DIFFLORE_LOG_LEVEL:-INFO}
+      AUTH_ENABLED: "true"
+      SECRETS_DIR: /run/secrets
+    volumes:
+      - ./artifacts:/app/artifacts
+      - ./secrets:/run/secrets:ro
+    security_opt:
+      - no-new-privileges:true
+    deploy:
+      resources:
+        limits:
+          cpus: "2.0"
+          memory: 4G
+    logging:
+      driver: json-file
+      options:
+        max-size: "50m"
+        max-file: "5"
+
+  bot:
+    restart: unless-stopped
+    profiles:
+      - bot
+    environment:
+      DIFFLORE_ENV: production
+      AUTH_ENABLED: "true"
+      SECRETS_DIR: /run/secrets
+    volumes:
+      - ./secrets:/run/secrets:ro
+    security_opt:
+      - no-new-privileges:true
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 512M
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "3"
+
+  proxy:
+    image: caddy:2.9-alpine
+    restart: unless-stopped
+    profiles:
+      - proxy
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      DIFFLORE_DOMAIN: ${DIFFLORE_DOMAIN:-localhost}
+      CADDY_ADMIN_EMAIL: ${CADDY_ADMIN_EMAIL:-admin@example.com}
+    volumes:
+      - ./docker/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      api:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 256M
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
+
+  ollama:
+    image: ollama/ollama:0.5.7
+    restart: unless-stopped
+    profiles:
+      - ollama
+    volumes:
+      - ollama_data:/root/.ollama
+    deploy:
+      resources:
+        limits:
+          cpus: "4.0"
+          memory: 8G
+
+volumes:
+  caddy_data:
+  caddy_config:
+  ollama_data:

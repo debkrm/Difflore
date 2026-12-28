@@ -26,6 +26,8 @@ LOCAL_RUNBOOK.md
 # Local runtime artifacts and databases
 artifacts/*
 !artifacts/.gitkeep
+secrets/*
+!secrets/.gitkeep
 
 # IDE and OS files
 .vscode/
