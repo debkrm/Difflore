@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="./logo.png" alt="Difflore Logo" width="180" />
+  <img src="./docs/assets/logo.png" alt="Difflore Logo" width="180" />
   <h1>Difflore</h1>
   <p>
     <strong>Repository-aware AI engineering assistant with Tree-sitter hybrid RAG, approval-gated code &amp; doc workflows, and MCP integration.</strong>
