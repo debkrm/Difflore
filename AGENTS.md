@@ -68,7 +68,7 @@ Follow [MILESTONES.md](./MILESTONES.md) strictly. Keep code modular inside `src/
 
 - **Locked v1 Stack:** Discord Gateway bot (`/ask`, `/fix`, `/docs`, `/pr`), GitHub provider, FastAPI + SSE, PostgreSQL, Redis + RQ worker, Qdrant (dense vectors + BM25), Tree-sitter (Python, JS/TS, Markdown, JSON, YAML with text fallback), mounted local artifact volume, and Docker Compose.
 - **Free-Build Rule:** The core workflow must run locally with Ollama-compatible LLM and Sentence Transformers-compatible embedding adapters without paid SaaS dependencies. Optional hosted providers stay behind shared adapter interfaces.
-- **Milestone Discipline:** Implement strictly in milestone order (`M00`–`M10`). Do not introduce deferred surfaces (Slack, Jira, Postgres MCP, fine-tuning) or mutating tools before their assigned milestone.
+- **Milestone Discipline:** Implement strictly in milestone order (`M00`–`M10`). Do not introduce deferred surfaces (Slack, Jira, Postgres MCP, standalone transformer fine-tuning) or mutating tools before their assigned milestone.
 
 ## 6. Security & Safety Boundaries
 

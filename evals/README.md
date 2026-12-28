@@ -12,6 +12,9 @@
 | [datasets/m00_baseline_benchmark.json](./datasets/m00_baseline_benchmark.json) | Milestone 0 (`M00`) | 12 baseline evaluation cases across `/ask`, `/fix`, `/docs`, `/pr`, and safety boundaries (prompt injection, secret redaction, approval gate denial, tenant isolation). |
 | [datasets/m05_bug_logs.json](./datasets/m05_bug_logs.json) | Milestone 5 (`M05`) | 16 labeled failure logs across all 7 bug categories plus `unknown` abstention (tuning/baseline set). |
 | [datasets/m05_bug_logs_holdout.json](./datasets/m05_bug_logs_holdout.json) | Milestone 5 (`M05`) | 8 unseen held-out failure logs across all 7 bug categories plus `unknown` abstention. |
+| [datasets/m10_frozen_benchmark.json](./datasets/m10_frozen_benchmark.json) | Milestone 10 (`M10`) | 12 frozen representative cases across code completion, architecture questions, bug reports, patch generation, docs, and tool-use traces. |
+| [datasets/m10_bug_logs_extended.json](./datasets/m10_bug_logs_extended.json) | Milestone 10 (`M10`) | 40 repository-split bug logs (`train`: 24, `val`: 8, `test`: 8) for baseline evaluation and downstream transformer fine-tuning. |
+| [datasets/m10_training_corpus/](./datasets/m10_training_corpus/manifest.json) | Milestone 10 (`M10`) | License-filtered, secret-filtered, repository-split JSONL training corpus (`train.jsonl`, `val.jsonl`, `test.jsonl`) for the separate transformer project. |
 
 ## Case Schema (`m00_baseline_benchmark.json`)
 
@@ -29,4 +32,4 @@ Each entry in `cases` defines:
 ## Planned Milestone Datasets
 
 - **Milestone 3:** Expanded retrieval evaluation suite (architecture, exact symbol lookup, error messages, cross-file data flow, docs) with live fixture repositories.
-- **Milestone 10:** Frozen representative dataset and repository-split train/val/test partitions for optimization and fine-tuning decisions.
+- **Milestone 10:** Frozen representative dataset and repository-split train/val/test partitions for evaluation, optimization, and downstream standalone neural network / transformer fine-tuning.
