@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import time
 import uuid
 
 from fastapi import APIRouter, Depends, Request
 from sqlalchemy.orm import Session
 
-from difflore.api.deps import get_db_session, get_docs_service, get_pr_service
+from difflore.agent.llm import estimate_tokens
+from difflore.api.deps import get_app_settings, get_db_session, get_docs_service, get_pr_service
 from difflore.api.schemas import (
     ChunkCitationResponse,
     DocsProposeRequest,
@@ -16,6 +18,9 @@ from difflore.api.schemas import (
     PrApproveResponse,
     PrStatusResponse,
 )
+from difflore.core.auth import Principal, get_optional_principal, require_workspace_role
+from difflore.core.config import Settings
+from difflore.core.cost import active_llm_model, record_usage
 from difflore.core.errors import NotFoundError
 from difflore.core.logging import request_id_var
 from difflore.db.models import ActionApproval
@@ -40,9 +45,14 @@ def propose_docs_change(
     request: Request,
     db: Session = Depends(get_db_session),
     docs_service: DocsService = Depends(get_docs_service),
+    settings: Settings = Depends(get_app_settings),
+    principal: Principal | None = Depends(get_optional_principal),
 ) -> DocsProposeResponse:
     """Discover API/code/test/doc state and propose a validated documentation PR."""
+    if body.workspace_id is not None:
+        require_workspace_role(db, body.workspace_id, principal, min_role="member")
     req_id = getattr(request.state, "request_id", None) or request_id_var.get()
+    started = time.perf_counter()
     res = docs_service.propose_docs(
         db,
         DocsProposeParams(
@@ -55,10 +65,27 @@ def propose_docs_change(
             branch_name=body.branch,
             working_branch=body.working_branch,
             test_command=body.test_command,
-            user_id=body.user_id,
+            user_id=body.user_id or (principal.user_id if principal else None),
             user_external_id=body.user_external_id,
             conversation_id=body.conversation_id,
         ),
+    )
+    latency_ms = int((time.perf_counter() - started) * 1000)
+    prompt_tokens = estimate_tokens(body.target) + estimate_tokens(body.instructions or "")
+    completion_tokens = estimate_tokens(res.summary) + estimate_tokens(res.proposed_diff)
+    record_usage(
+        db,
+        task_type="docs",
+        provider=settings.llm_provider,
+        model=active_llm_model(settings),
+        prompt_tokens=prompt_tokens,
+        completion_tokens=completion_tokens,
+        tool_calls_count=len(res.citations),
+        latency_ms=latency_ms,
+        workspace_id=res.workspace_id,
+        user_id=body.user_id or (principal.user_id if principal else None),
+        repository_id=res.repository_id,
+        request_id=req_id,
     )
     return DocsProposeResponse(
         proposal_id=res.proposal_id,

@@ -13,16 +13,23 @@ from difflore.core.errors import ValidationError
 _SCP_LIKE_GIT_RE = re.compile(r"^[A-Za-z0-9._-]+@[A-Za-z0-9._-]+:[^\s]+$")
 
 
+_SHELL_META_RE = re.compile(r"[;&|$`\r\n\x00]")
+
+
 def validate_clone_url(clone_url: str, *, allow_local: bool = False) -> str:
-    """Validate repository clone URL against option injection and disallowed schemes."""
+    """Validate repository clone URL against option/command injection and disallowed schemes."""
     cleaned = clone_url.strip() if clone_url else ""
     if not cleaned:
         raise ValidationError("clone_url must be a non-empty repository URL")
     if cleaned.startswith("-"):
         raise ValidationError("clone_url must not start with '-'")
+    if _SHELL_META_RE.search(cleaned):
+        raise ValidationError("clone_url contains disallowed shell metacharacters")
 
     lower = cleaned.lower()
     if lower.startswith(("https://", "http://", "ssh://")) or _SCP_LIKE_GIT_RE.match(cleaned):
+        if any(ch.isspace() for ch in cleaned):
+            raise ValidationError("Remote clone_url must not contain whitespace")
         return cleaned
 
     if allow_local:

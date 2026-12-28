@@ -9,7 +9,7 @@ from redis.exceptions import RedisError
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from difflore.api.deps import get_app_settings, get_db_session, get_job_queue
+from difflore.api.deps import get_app_settings, get_db_session, get_job_queue, get_qdrant_client
 from difflore.api.schemas import (
     CodeChunkResponse,
     IndexingProgressEventResponse,
@@ -19,9 +19,12 @@ from difflore.api.schemas import (
     RepositoryIndexRequest,
     RepositoryResponse,
 )
+from difflore.core.auth import Principal, get_optional_principal, require_workspace_role
 from difflore.core.config import Settings
 from difflore.core.errors import NotFoundError, ServiceUnavailableError
+from difflore.core.observability import record_audit_event
 from difflore.db.models import (
+    ActionClass,
     Branch,
     CodeChunk,
     IndexingJob,
@@ -32,6 +35,7 @@ from difflore.db.models import (
 )
 from difflore.rag.git_workspace import validate_clone_url
 from difflore.rag.indexer import get_repository_indexing_counts
+from difflore.rag.qdrant_store import QdrantChunkStore
 from difflore.worker.queue import JobQueueService
 
 router = APIRouter(prefix="/repositories", tags=["repositories"])
@@ -59,11 +63,13 @@ def _get_or_create_default_workspace(db: Session) -> Workspace:
 def register_repository(
     request: RepositoryCreateRequest,
     db: Session = Depends(get_db_session),
+    principal: Principal | None = Depends(get_optional_principal),
 ) -> RepositoryResponse:
     """Register or retrieve a repository in a workspace."""
     workspace_id = request.workspace_id
     if workspace_id is None:
         workspace_id = _get_or_create_default_workspace(db).id
+    require_workspace_role(db, workspace_id, principal, min_role="member")
 
     full_name = f"{request.owner}/{request.name}"
     existing = db.scalar(
@@ -100,11 +106,13 @@ def trigger_repository_index(
     db: Session = Depends(get_db_session),
     job_queue: JobQueueService = Depends(get_job_queue),
     settings: Settings = Depends(get_app_settings),
+    principal: Principal | None = Depends(get_optional_principal),
 ) -> JobResponse:
     """Enqueue an incremental or full repository indexing job."""
     repo = db.get(Repository, repository_id)
     if repo is None:
         raise NotFoundError("Repository not found", details={"repository_id": str(repository_id)})
+    require_workspace_role(db, repo.workspace_id, principal, min_role="member")
 
     validated_url = validate_clone_url(
         request.clone_url, allow_local=settings.ingestion_allow_local_clone
@@ -134,11 +142,13 @@ def trigger_repository_index(
 def get_repository_indexing_status(
     repository_id: uuid.UUID,
     db: Session = Depends(get_db_session),
+    principal: Principal | None = Depends(get_optional_principal),
 ) -> RepositoryIndexingStatusResponse:
     """Return aggregate indexing counts, latest job, and recent progress events."""
     repo = db.get(Repository, repository_id)
     if repo is None:
         raise NotFoundError("Repository not found", details={"repository_id": str(repository_id)})
+    require_workspace_role(db, repo.workspace_id, principal, min_role="viewer")
 
     counts = get_repository_indexing_counts(db, repo.id)
     latest_job = db.scalar(
@@ -180,11 +190,13 @@ def list_repository_chunks(
     limit: int = Query(default=50, ge=1, le=500),
     offset: int = Query(default=0, ge=0),
     db: Session = Depends(get_db_session),
+    principal: Principal | None = Depends(get_optional_principal),
 ) -> list[CodeChunkResponse]:
     """List indexed chunks for a repository with line-range traceability."""
     repo = db.get(Repository, repository_id)
     if repo is None:
         raise NotFoundError("Repository not found", details={"repository_id": str(repository_id)})
+    require_workspace_role(db, repo.workspace_id, principal, min_role="viewer")
 
     stmt = select(CodeChunk).where(CodeChunk.repository_id == repo.id)
     if branch is not None:
@@ -209,3 +221,62 @@ def list_repository_chunks(
     )
     chunks = list(db.scalars(stmt).all())
     return [CodeChunkResponse.model_validate(chunk) for chunk in chunks]
+
+
+@router.delete("/{repository_id}", status_code=status.HTTP_204_NO_CONTENT)
+def disconnect_repository(
+    repository_id: uuid.UUID,
+    db: Session = Depends(get_db_session),
+    settings: Settings = Depends(get_app_settings),
+    principal: Principal | None = Depends(get_optional_principal),
+) -> None:
+    """Disconnect a repository, purge its indexed chunks and Qdrant vectors, and audit."""
+    repo = db.get(Repository, repository_id)
+    if repo is None:
+        raise NotFoundError("Repository not found", details={"repository_id": str(repository_id)})
+    require_workspace_role(db, repo.workspace_id, principal, min_role="admin")
+
+    workspace_id = repo.workspace_id
+    full_name = repo.full_name
+
+    # Best-effort Qdrant vector cleanup (surface failure in metrics and audit summary)
+    qdrant_cleanup_ok = True
+    try:
+        qdrant_gen = get_qdrant_client(settings)
+        qdrant_client = next(qdrant_gen)
+        try:
+            store = QdrantChunkStore(
+                qdrant_client,
+                collection_name=settings.qdrant_collection_name,
+            )
+            store.delete_repository_branch(str(repository_id), branch_id=None)
+        finally:
+            try:
+                next(qdrant_gen)
+            except StopIteration:
+                pass
+    except Exception:
+        qdrant_cleanup_ok = False
+        from difflore.core.observability import metrics_registry
+
+        metrics_registry.inc_counter(
+            "difflore_qdrant_cleanup_failures_total",
+            help_text="Total Qdrant vector cleanup failures during repository disconnect",
+        )
+
+    db.delete(repo)
+    db.commit()
+
+    cleanup_note = "" if qdrant_cleanup_ok else " (qdrant_cleanup_failed)"
+    record_audit_event(
+        db,
+        tool_name="repository_disconnect",
+        action_class=ActionClass.MUTATING.value,
+        target_summary=(
+            f"Disconnected repository {full_name} (repo_id={repository_id}){cleanup_note}"
+        ),
+        outcome="partial" if not qdrant_cleanup_ok else "succeeded",
+        workspace_id=workspace_id,
+        user_id=principal.user_id if principal else None,
+        repository_id=None,
+    )

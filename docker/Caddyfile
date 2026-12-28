@@ -1,0 +1,27 @@
+{
+	email {$CADDY_ADMIN_EMAIL:admin@example.com}
+}
+
+{$DIFFLORE_DOMAIN:localhost} {
+	encode gzip zstd
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+
+	# SSE streaming endpoint: disable buffering
+	@sse path /api/v1/ask/stream /api/v1/jobs/*/events
+	reverse_proxy @sse api:8000 {
+		flush_interval -1
+	}
+
+	# Block external access to /metrics; scrape internally via http://api:8000/metrics
+	@metrics path /metrics
+	respond @metrics 403
+
+	reverse_proxy api:8000
+}

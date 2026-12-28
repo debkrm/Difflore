@@ -20,7 +20,7 @@ def run_worker() -> None:
     redis_conn = get_redis_client(settings.redis_url, decode_responses=False)
     logger.info("Starting Difflore RQ worker", extra={"queue": settings.rq_queue_name})
     worker = Worker([settings.rq_queue_name], connection=redis_conn)
-    worker.work(with_scheduler=False)
+    worker.work(with_scheduler=True)
 
 
 if __name__ == "__main__":

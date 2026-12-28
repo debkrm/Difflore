@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import queue
 import threading
+import time
 import uuid
 from collections.abc import Iterator
 from dataclasses import asdict
@@ -16,7 +17,7 @@ from sqlalchemy.orm import Session
 
 from difflore.agent.ask_service import AskRequestParams, AskService
 from difflore.agent.orchestrator import AgentStreamEvent
-from difflore.api.deps import get_ask_service, get_db_session
+from difflore.api.deps import get_app_settings, get_ask_service, get_db_session
 from difflore.api.schemas import (
     AskRequest,
     AskResponse,
@@ -24,6 +25,9 @@ from difflore.api.schemas import (
     ChunkCitationResponse,
     ConversationMessageResponse,
 )
+from difflore.core.auth import Principal, get_optional_principal, require_workspace_role
+from difflore.core.config import Settings
+from difflore.core.cost import active_llm_model, record_usage
 from difflore.core.errors import NotFoundError
 from difflore.core.logging import request_id_var
 from difflore.db.models import Conversation, Message, User
@@ -53,10 +57,46 @@ def ask_codebase(
     request: Request,
     db: Session = Depends(get_db_session),
     ask_service: AskService = Depends(get_ask_service),
+    settings: Settings = Depends(get_app_settings),
+    principal: Principal | None = Depends(get_optional_principal),
 ) -> AskResponse:
     """Answer a read-only codebase question with grounded citations."""
+    if body.workspace_id is not None:
+        require_workspace_role(db, body.workspace_id, principal, min_role="viewer")
     req_id = getattr(request.state, "request_id", None) or request_id_var.get()
-    res = ask_service.ask(db, _to_ask_params(body, req_id))
+    started = time.perf_counter()
+    params = _to_ask_params(body, req_id)
+    if params.user_id is None and principal is not None:
+        params = AskRequestParams(
+            question=params.question,
+            request_id=params.request_id,
+            workspace_id=params.workspace_id,
+            repository_id=params.repository_id,
+            repository_full_name=params.repository_full_name,
+            branch_name=params.branch_name,
+            path_filter=params.path_filter,
+            user_id=principal.user_id,
+            user_external_id=params.user_external_id,
+            conversation_id=params.conversation_id,
+            channel_id=params.channel_id,
+        )
+    res = ask_service.ask(db, params)
+    latency_ms = int((time.perf_counter() - started) * 1000)
+    record_usage(
+        db,
+        task_type="ask",
+        provider=settings.llm_provider,
+        model=active_llm_model(settings),
+        prompt_tokens=res.state.tokens_used,
+        completion_tokens=0,
+        tool_calls_count=len(res.state.tool_calls),
+        latency_ms=latency_ms,
+        workspace_id=res.workspace_id,
+        user_id=params.user_id,
+        repository_id=res.repository_id,
+        commit_sha=res.commit_sha,
+        request_id=req_id,
+    )
     return AskResponse(
         request_id=res.state.request_id,
         conversation_id=res.conversation_id,

@@ -1,10 +1,18 @@
 """Application configuration management for Difflore."""
 
+import os
 from functools import lru_cache
 from pathlib import Path
 
-from pydantic import Field, SecretStr, field_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+def _read_secret_file(path: Path) -> str | None:
+    if path.is_file():
+        value = path.read_text(encoding="utf-8").strip()
+        return value or None
+    return None
 
 
 class Settings(BaseSettings):
@@ -106,6 +114,22 @@ class Settings(BaseSettings):
     ingestion_fallback_overlap_lines: int = Field(default=20, ge=0)
     ingestion_allow_local_clone: bool = Field(default=False)
 
+    # Production Hardening, Auth, Rate Limits, Retention & DR (Milestone 9)
+    auth_enabled: bool = Field(default=False)
+    auth_secret_key: SecretStr = Field(default=SecretStr("difflore-dev-insecure-change-me"))
+    auth_bootstrap_secret: SecretStr | None = Field(default=None)
+    auth_token_ttl_seconds: int = Field(default=86400, ge=60)
+    secrets_dir: Path = Field(default=Path("/run/secrets"))
+    rate_limit_user_requests_per_minute: int = Field(default=60, ge=1)
+    rate_limit_workspace_requests_per_minute: int = Field(default=300, ge=1)
+    worker_retry_backoff_seconds: int = Field(default=10, ge=1)
+    worker_dlq_alert_threshold: int = Field(default=10, ge=1)
+    retention_days_conversations: int = Field(default=90, ge=1)
+    retention_days_jobs: int = Field(default=30, ge=1)
+    retention_days_usage: int = Field(default=90, ge=1)
+    retention_days_audit_events: int = Field(default=365, ge=1)
+    difflore_domain: str = Field(default="localhost")
+
     @field_validator(
         "embedding_dimension",
         "openai_api_key",
@@ -116,6 +140,7 @@ class Settings(BaseSettings):
         "github_webhook_secret",
         "mcp_auth_tokens",
         "mcp_github_external_url",
+        "auth_bootstrap_secret",
         mode="before",
     )
     @classmethod
@@ -123,6 +148,51 @@ class Settings(BaseSettings):
         if isinstance(value, str) and not value.strip():
             return None
         return value
+
+    @model_validator(mode="after")
+    def _load_file_secrets(self) -> "Settings":
+        """Load secret fields from `<ENV>_FILE` or `<secrets_dir>`, overriding placeholders."""
+        secret_fields = (
+            "auth_secret_key",
+            "auth_bootstrap_secret",
+            "openai_api_key",
+            "anthropic_api_key",
+            "discord_bot_token",
+            "github_token",
+            "github_webhook_secret",
+            "mcp_auth_tokens",
+        )
+        for field_name in secret_fields:
+            env_file_path = os.environ.get(f"{field_name.upper()}_FILE")
+            candidate: str | None = None
+            if env_file_path:
+                candidate = _read_secret_file(Path(env_file_path))
+            if candidate is None and self.secrets_dir:
+                candidate = _read_secret_file(self.secrets_dir / field_name)
+            if candidate is not None:
+                object.__setattr__(self, field_name, SecretStr(candidate))
+
+        insecure_defaults = {
+            "difflore-dev-insecure-change-me",
+            "replace-with-32-byte-random-secret",
+        }
+        if self.difflore_env.lower() == "production" and not self.auth_enabled:
+            raise ValueError("auth_enabled must be True when difflore_env=production")
+        if self.auth_enabled:
+            if self.auth_secret_key.get_secret_value() in insecure_defaults:
+                raise ValueError(
+                    "auth_secret_key must be set to a strong secret when auth_enabled=True"
+                )
+            bootstrap_val = (
+                self.auth_bootstrap_secret.get_secret_value()
+                if self.auth_bootstrap_secret is not None
+                else None
+            )
+            if not bootstrap_val or bootstrap_val == "replace-with-bootstrap-secret":
+                raise ValueError(
+                    "auth_bootstrap_secret must be set to a strong secret when auth_enabled=True"
+                )
+        return self
 
 
 @lru_cache(maxsize=1)

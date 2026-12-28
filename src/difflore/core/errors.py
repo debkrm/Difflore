@@ -49,6 +49,11 @@ class AuthorizationError(DiffloreError):
     error_code = "forbidden"
 
 
+class AuthenticationError(DiffloreError):
+    status_code = 401
+    error_code = "unauthorized"
+
+
 class ValidationError(DiffloreError):
     status_code = 422
     error_code = "validation_error"
