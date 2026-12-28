@@ -95,11 +95,47 @@ def test_create_llm_adapter_validation() -> None:
     cfg = Settings(llm_provider="deterministic")
     assert isinstance(create_llm_adapter(cfg), DeterministicLLMAdapter)
 
+    custom_openai = create_llm_adapter(
+        Settings(
+            llm_provider="openai",
+            openai_api_key="sk-test",
+            openai_base_url="https://custom-openai.example/v1",
+            openai_model="gpt-4o-mini",
+        )
+    )
+    assert isinstance(custom_openai, OpenAILLMAdapter)
+    assert custom_openai._base_url == "https://custom-openai.example/v1"
+
     with pytest.raises(ValidationError):
         create_llm_adapter(Settings(llm_provider="openai", openai_api_key=None))
 
     with pytest.raises(ValidationError):
         create_llm_adapter(Settings(llm_provider="unknown"))
+
+
+def test_openai_adapter_includes_http_error_detail() -> None:
+    from difflore.core.errors import ServiceUnavailableError
+
+    def err_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(429, text='{"error":{"message":"rate limit exceeded"}}')
+
+    adapter = OpenAILLMAdapter(
+        api_key="sk-test",
+        client=httpx.Client(transport=httpx.MockTransport(err_handler)),
+    )
+    with pytest.raises(ServiceUnavailableError, match="rate limit exceeded"):
+        adapter.generate([LLMMessage(role="user", content="hi")])
+
+
+def test_discord_truncate_markdown_cleanly_closes_code_fences() -> None:
+    from difflore.bot.discord_bot import DISCORD_MESSAGE_LIMIT, format_discord_ask_reply
+
+    long_answer = "Intro text\n```python\n" + ("x = 1\n" * 450) + "```"
+    reply = format_discord_ask_reply(
+        {"repository": "org/repo", "answer": long_answer, "citations": []}
+    )
+    assert len(reply) <= DISCORD_MESSAGE_LIMIT
+    assert reply.count("```") % 2 == 0
 
 
 def test_readonly_registry_blocks_unregistered_and_mutating_tools(tmp_settings: Settings) -> None:

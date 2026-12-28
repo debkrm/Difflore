@@ -32,6 +32,7 @@ dependencies = [
 
 [project.scripts]
 difflore-bot = "difflore.bot.discord_bot:main"
+difflore-mcp = "difflore.mcp.server:main"
 
 [project.optional-dependencies]
 dev = [
