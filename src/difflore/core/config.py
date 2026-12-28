@@ -30,7 +30,7 @@ class Settings(BaseSettings):
     difflore_log_level: str = Field(default="INFO")
     difflore_api_host: str = Field(default="0.0.0.0")
     difflore_api_port: int = Field(default=8000, ge=1, le=65535)
-    difflore_version: str = Field(default="0.1.0")
+    difflore_version: str = Field(default="1.0.0")
     difflore_readiness_timeout_seconds: float = Field(default=2.0, gt=0.0)
 
     # PostgreSQL
@@ -101,7 +101,7 @@ class Settings(BaseSettings):
 
     # MCP Server & External GitHub MCP Integration (Milestone 8)
     mcp_server_name: str = Field(default="difflore-mcp")
-    mcp_server_version: str = Field(default="0.1.0")
+    mcp_server_version: str = Field(default="1.0.0")
     mcp_protocol_version: str = Field(default="2024-11-05")
     mcp_auth_tokens: SecretStr | None = Field(default=None)
     mcp_github_enabled: bool = Field(default=True)

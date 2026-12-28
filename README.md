@@ -1,154 +1,126 @@
-# Difflore
+<div align="center">
+  <img src="./logo.png" alt="Difflore Logo" width="180" />
+  <h1>Difflore</h1>
+  <p>
+    <strong>Repository-aware AI engineering assistant with Tree-sitter hybrid RAG, approval-gated code &amp; doc workflows, and MCP integration.</strong>
+  </p>
+  <p>
+    <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT" /></a>
+    <img src="https://img.shields.io/badge/Version-v1.0.0-brightgreen.svg" alt="Version: v1.0.0" />
+    <img src="https://img.shields.io/badge/Python-3.11%2B-3776AB.svg" alt="Python 3.11+" />
+    <img src="https://img.shields.io/badge/Deploy-Docker%20Compose-2496ED.svg" alt="Docker Compose" />
+  </p>
+</div>
 
-Repository-aware AI engineering assistant combining code-aware hybrid RAG,
-approval-gated agent tools, and MCP integration.
+---
 
-> **Current Phase:** Milestone 1 (Repository & Backend Foundation) — see
-> [MILESTONES.md](./MILESTONES.md) for the full roadmap and
-> [AGENTS.md](./AGENTS.md) for agent behavioral and workflow rules.
+Difflore connects to your GitHub repositories, indexes code and documentation with Tree-sitter AST chunking + Qdrant hybrid search (dense vectors + BM25), and powers grounded engineering workflows across **FastAPI + SSE**, **Discord (`/ask`, `/fix`, `/docs`, `/pr`)**, and **MCP**.
 
-## Quickstart (One-Command Local Stack)
+Every mutating action (`write_file`, `apply_patch`, `run_tests`, `create_branch`, `git_commit`, `open_pull_request`) is isolated in a task workspace, gated behind explicit user approval, and recorded in an immutable audit trail.
 
-1. Optional: copy the placeholder environment template if you want to customize settings:
+## Key Capabilities
 
-   ```bash
-   cp .env.example .env
-   ```
+- **Tree-Sitter Hybrid RAG:** AST-aware chunking for Python, JavaScript/TypeScript, Markdown, JSON, and YAML with line-range traceability and Qdrant dense + BM25 hybrid retrieval.
+- **Read-Only `/ask` Agent:** Bounded ReAct Q&A with SSE streaming, strict `<untrusted_repository_data>` prompt-injection isolation, and commit-pinned `[repo@sha:path#Lx-Ly]` citations.
+- **Proposal-Only `/fix` Diagnosis:** Normalizes stack traces, classifies failure types, and generates statically validated unified diffs with targeted test plans—without touching the repository.
+- **Approval-Gated `/pr` & `/docs` Workflows:** Generates code or grounded documentation patches, runs allowlisted tests in an isolated workspace, and opens GitHub PRs only after explicit approval.
+- **MCP Server & External Integrations:** Workspace-scoped Model Context Protocol server (`difflore-mcp` stdio & HTTP JSON-RPC) with GitHub MCP adapter.
+- **Production Hardened (v1.0.0):** Caddy TLS termination, HMAC-SHA256 bearer auth & workspace RBAC, per-user/workspace Redis rate limits, Prometheus `/metrics`, `/health/alerts`, RQ dead-letter queue replay, PostgreSQL + Qdrant backup/restore scripts, and cost/usage attribution.
+- **Free-Build Ready:** Runs 100% locally with Ollama (`llama3.1:8b`) and Sentence Transformers / hash embeddings with `$0.00` SaaS cost; optional OpenAI/Anthropic adapters sit behind the same `LLMAdapter` interface.
 
-2. Start the entire stack (`api`, `worker`, `postgres`, `redis`, `qdrant`, and mounted `./artifacts` volume):
+## Architecture & Stack
 
-   ```bash
-   docker compose up --build
-   ```
+| Layer | Technology |
+| --- | --- |
+| **API & Streaming** | FastAPI + Uvicorn + Server-Sent Events (SSE) |
+| **Chat Surface** | Discord Gateway Bot (`/ask`, `/fix`, `/docs`, `/pr`) |
+| **Background Jobs** | Redis + RQ Worker (`with_scheduler=True`, exponential backoff, DLQ) |
+| **Database & Migrations** | PostgreSQL 16 + SQLAlchemy 2.0 + Alembic |
+| **Vector & Lexical Search** | Qdrant (dense vectors + BM25 sparse vectors + RRF fusion) |
+| **Code Parsing** | Tree-sitter (Python, JS/TS, Markdown, JSON, YAML + line fallback) |
+| **Reverse Proxy & TLS** | Caddy 2 (`docker/Caddyfile`) |
+| **Protocol** | MCP (`difflore-mcp` stdio & `/api/v1/mcp`) |
 
-3. Verify health, readiness, and submit a sample background job:
+## Quickstart
 
-   ```bash
-   curl http://localhost:8000/health
-   curl http://localhost:8000/ready
-   curl -X POST http://localhost:8000/api/v1/jobs \
-     -H "Content-Type: application/json" \
-     -d '{"job_type": "sample", "payload": {"message": "hello difflore"}}'
-   ```
-
-## Repository Ingestion & Chunking (Milestone 2)
-
-Register a repository, trigger incremental or full indexing, and inspect status, progress events, or chunks:
+### 1. Local Development Stack
 
 ```bash
-# 1. Register a repository
+cp .env.example .env
+docker compose up --build
+```
+
+Verify health and readiness:
+
+```bash
+curl http://localhost:8000/health
+curl http://localhost:8000/ready
+```
+
+### 2. Production Docker Compose (with Caddy TLS & Secrets)
+
+```bash
+# Create strong secrets (mounted read-only at /run/secrets)
+openssl rand -hex 32 > secrets/auth_secret_key
+openssl rand -hex 32 > secrets/auth_bootstrap_secret
+
+# Start core stack + TLS reverse proxy (optional: --profile bot, --profile ollama)
+docker compose -f docker-compose.yml -f docker-compose.prod.yml --profile proxy up -d
+```
+
+See [Operations Runbook](./docs/operations-runbook.md), [Security Review](./docs/security-review.md), and [Disaster Recovery](./docs/disaster-recovery.md) for full production operations, monitoring, and backup/restore procedures (`./scripts/backup.sh` & `./scripts/restore.sh`).
+
+## Core Workflows
+
+### Repository Ingestion
+
+```bash
+# Register a repository
 curl -X POST http://localhost:8000/api/v1/repositories \
   -H "Content-Type: application/json" \
   -d '{"owner": "debkrm", "name": "Difflore", "default_branch": "main"}'
 
-# 2. Trigger incremental (mode=incremental -> repo_index) or full re-index (mode=full -> repo_reindex)
+# Trigger incremental or full indexing
 curl -X POST http://localhost:8000/api/v1/repositories/<REPO_ID>/index \
   -H "Content-Type: application/json" \
   -d '{"clone_url": "https://github.com/debkrm/Difflore.git", "branch": "main", "mode": "incremental"}'
-
-# 3. Check indexing status, progress events (JSON or SSE), and chunks
-curl http://localhost:8000/api/v1/repositories/<REPO_ID>/indexing-status
-curl http://localhost:8000/api/v1/jobs/<JOB_ID>/events
-curl http://localhost:8000/api/v1/jobs/<JOB_ID>/events?stream=true
-curl http://localhost:8000/api/v1/repositories/<REPO_ID>/chunks
 ```
 
-Run incremental or full re-indexing directly via the CLI:
+### `/ask`, `/fix`, `/pr`, and `/docs`
 
 ```bash
-python -m difflore.rag.cli index --repository-id <REPO_ID> --clone-url https://github.com/debkrm/Difflore.git --branch main
-python -m difflore.rag.cli reindex --repository-id <REPO_ID> --clone-url https://github.com/debkrm/Difflore.git --branch main
-```
-
-## Read-Only `/ask` Agent & Discord Gateway Bot (Milestone 4)
-
-Query an indexed repository via the synchronous or SSE streaming API:
-
-```bash
-# Synchronous /ask
+# Read-only codebase Q&A (synchronous or /api/v1/ask/stream for SSE)
 curl -X POST http://localhost:8000/api/v1/ask \
   -H "Content-Type: application/json" \
-  -d '{"question": "How does health check work?", "repository": "debkrm/Difflore"}'
+  -d '{"question": "How does rate limiting work?", "repository": "debkrm/Difflore"}'
 
-# Streaming SSE /ask
-curl -N -X POST http://localhost:8000/api/v1/ask/stream \
-  -H "Content-Type: application/json" \
-  -d '{"question": "How does health check work?", "repository": "debkrm/Difflore"}'
-```
-
-To run the Discord Gateway `/ask` bot:
-
-1. Set `DISCORD_BOT_TOKEN` and `DISCORD_APPLICATION_ID` in `.env`.
-2. Start either via Docker Compose (`bot` profile) or locally:
-
-```bash
-# Docker Compose (connects to http://api:8000)
-docker compose --profile bot up --build
-
-# Or locally against a running API
-difflore-bot
-# or: python -m difflore.bot.discord_bot
-```
-
-## Bug Diagnosis & `/fix` Proposal Mode (Milestone 5)
-
-Diagnose a failure log or stack trace and generate a statically validated unified diff proposal (without modifying the repository):
-
-```bash
+# Bug diagnosis proposal (unified diff + test plan, no repo mutation)
 curl -X POST http://localhost:8000/api/v1/fix \
   -H "Content-Type: application/json" \
   -d '{"error_input": "AssertionError: expected 12, got 7", "repository": "debkrm/Difflore"}'
-```
 
-The Discord bot also registers `/fix` (`error_input`, optional `repository`, `branch`, `test_target`), returning the bug category, confidence, root cause, proposed diff preview, and targeted test plan.
-
-## Safe Code Changes & `/pr` Workflow (Milestone 6)
-
-Propose a controlled code change (e.g., adding retry logic) and require explicit user confirmation before creating a working branch, running pre/post tests in an isolated workspace, committing, and opening a GitHub PR:
-
-```bash
-# 1. Propose change (returns proposal_id and action bundle)
+# Approval-gated code PR (/pr/propose -> /pr/<id>/approve)
 curl -X POST http://localhost:8000/api/v1/pr/propose \
   -H "Content-Type: application/json" \
   -d '{"task": "Add retry logic to fetch_data", "repository": "debkrm/Difflore"}'
 
-# 2. Explicitly approve and execute (requires workspace member identity)
-curl -X POST http://localhost:8000/api/v1/pr/<proposal_id>/approve \
-  -H "Content-Type: application/json" \
-  -d '{"approved": true, "user_external_id": "discord:123456"}'
-
-# 3. Check proposal / execution status (workspace-scoped)
-curl "http://localhost:8000/api/v1/pr/<proposal_id>?workspace_id=<workspace_id>"
-```
-
-Set `GITHUB_TOKEN` (with repo push + pull request permissions) in `.env` for authenticated GitHub HTTPS pushes and PR creation. The Discord bot also registers `/pr` (`task`, optional `repository`, `branch`, `test_command`) with interactive **Approve & Run Tests** / **Reject** buttons. Every mutating tool (`write_file`, `apply_patch`, `run_tests`, `create_branch`, `git_commit`, `open_pull_request`) is gated on an approved `ActionApproval` record and persisted in `audit_events`.
-
-## Documentation Generation & `/docs` Workflow (Milestone 7)
-
-Discover API routes, schemas, symbol-to-test-to-doc links, and stale or missing documentation sections, then propose a validated documentation diff delivered through the Milestone 6 approval-gated PR workflow:
-
-```bash
-# 1. Propose grounded documentation update (returns proposal_id, discovery report, and citations)
+# Grounded documentation PR (/docs/propose -> /docs/<id>/approve)
 curl -X POST http://localhost:8000/api/v1/docs/propose \
   -H "Content-Type: application/json" \
   -d '{"target": "README", "repository": "debkrm/Difflore"}'
-
-# 2. Explicitly approve and execute (reuses M6 isolated workspace, tests, commit, and PR creation)
-curl -X POST http://localhost:8000/api/v1/docs/<proposal_id>/approve \
-  -H "Content-Type: application/json" \
-  -d '{"approved": true, "user_external_id": "discord:123456"}'
-
-# 3. Check documentation proposal status (workspace-scoped)
-curl "http://localhost:8000/api/v1/docs/<proposal_id>?workspace_id=<workspace_id>"
 ```
 
-The Discord bot also registers `/docs` (`target`, optional `instructions`, `repository`, `branch`) with the same **Approve & Run Tests** / **Reject** confirmation buttons. Proposals are restricted to documentation files, checked for Markdown formatting and grounded source citations, and saved as `docs/<request_id>/proposed.diff` and `docs/<request_id>/discovery.json` artifacts.
+To enable the Discord Gateway bot, set `DISCORD_BOT_TOKEN` and `DISCORD_APPLICATION_ID` in `.env` and run `docker compose --profile bot up --build` (or `difflore-bot` locally).
 
-## Local Development & Testing
+## Evaluation & Benchmarks
+
+Difflore includes frozen evaluation benchmarks (`evals/datasets/`), a reproducible MIT-licensed, secret-filtered training corpus (`scripts/build_m10_corpus.py`), and baseline model versioning (`ModelRegistry`). See [Milestone 10 Evaluation Report](./docs/m10-evaluation-report.md) and [Model Registry Notes](./docs/m10-model-registry.md).
+
+## Local Testing
 
 ```bash
 python -m venv .venv
-# Activate .venv, then:
+source .venv/bin/activate
 pip install -e ".[dev]"
 
 ruff check src tests
@@ -156,39 +128,16 @@ ruff format --check src tests
 pytest tests/unit -v
 ```
 
-### Test Conventions
+## Documentation
 
-- `tests/unit/`: Fast, isolated tests using SQLite/in-memory fakes (no external services required).
-- `tests/integration/`: Tests verifying Alembic migrations, PostgreSQL/SQLite persistence, Redis primitives, and artifact storage. Set `TEST_DATABASE_URL` and `TEST_REDIS_URL` (e.g. against running `docker compose up -d postgres redis`) to run `tests/integration/test_live_services_rq.py` against real PostgreSQL + Redis + RQ `SimpleWorker`.
-- `tests/e2e/`: End-to-end API + worker lifecycle tests (submit, track, fail/retry, cancel).
+- [Product Requirements (PRD)](./docs/prd.md) & [Threat Model](./docs/threat-model.md)
+- [Milestones & Roadmap](./MILESTONES.md)
+- [Operations Runbook](./docs/operations-runbook.md)
+- [Security Review](./docs/security-review.md)
+- [Cost & Usage Report](./docs/cost-usage-report.md)
+- [Disaster Recovery Procedure](./docs/disaster-recovery.md)
+- [MCP Server Guide](./docs/mcp-server.md)
 
-## Repository Layout
+## License
 
-```text
-.
-├── .agents/
-│   ├── conversations/       # Milestone handoffs (milestone.md, implementation.md, review.md)
-│   └── skills/              # Shared skills for Antigravity and Freebuff (implementor, reviewer)
-├── .github/workflows/       # GitHub Actions CI (lint, format, unit tests, compose validation)
-├── artifacts/               # Local mounted artifact volume target (logs, patches, reports)
-├── docker/                  # Dockerfiles for API and RQ worker
-├── docs/                    # PRD, ADRs, threat model, and architecture docs (Milestone 0+)
-├── evals/                   # Evaluation and benchmark datasets (Milestone 0, 3, 5, 10)
-├── migrations/              # Alembic PostgreSQL schema migrations
-├── src/difflore/            # Unified Python package (API, bot, worker, RAG, agent, tools, MCP)
-├── tests/                   # unit/, integration/, and e2e/ test suites
-├── .env.example             # Environment variable placeholders
-├── AGENTS.md                # Project rulebook for coding and reviewing agents
-├── MILESTONES.md            # Locked v1 architecture and M00-M10 roadmap
-├── alembic.ini              # Alembic migration configuration
-├── docker-compose.yml       # Single-command local Compose stack
-└── pyproject.toml           # Python package and tooling configuration
-```
-
-## Milestone Workflow
-
-1. Implement a milestone using the `implementor` skill and record progress in
-   `.agents/conversations/<milestone>/implementation.md`.
-2. Independently verify and test using the `reviewer` skill, which records its
-   verdict in `.agents/conversations/<milestone>/review.md`.
-3. Advance to the next milestone only after `review.md` reaches `Status: APPROVED`.
+Difflore is released under the [MIT License](./LICENSE).
