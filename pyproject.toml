@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "difflore"
-version = "0.1.0"
+version = "1.0.0"
 description = "Repository-aware AI engineering assistant with hybrid RAG, approval-gated agent tools, and MCP integration."
 license = "MIT"
 readme = "README.md"
