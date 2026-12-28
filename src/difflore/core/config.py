@@ -44,6 +44,7 @@ class Settings(BaseSettings):
     llm_provider: str = Field(default="ollama")
     ollama_base_url: str = Field(default="http://host.docker.internal:11434")
     ollama_model: str = Field(default="llama3.1:8b")
+    openai_base_url: str = Field(default="https://api.openai.com/v1")
     openai_model: str = Field(default="gpt-4o-mini")
     anthropic_model: str = Field(default="claude-3-5-sonnet-latest")
     llm_request_timeout_seconds: float = Field(default=120.0, gt=1.0)
@@ -90,6 +91,14 @@ class Settings(BaseSettings):
     # Local Mounted Artifact Volume
     artifact_storage_path: Path = Field(default=Path("./artifacts"))
 
+    # MCP Server & External GitHub MCP Integration (Milestone 8)
+    mcp_server_name: str = Field(default="difflore-mcp")
+    mcp_server_version: str = Field(default="0.1.0")
+    mcp_protocol_version: str = Field(default="2024-11-05")
+    mcp_auth_tokens: SecretStr | None = Field(default=None)
+    mcp_github_enabled: bool = Field(default=True)
+    mcp_github_external_url: str | None = Field(default=None)
+
     # Repository Ingestion & Chunking (Milestone 2)
     ingestion_max_file_size_bytes: int = Field(default=512_000, ge=1024)
     ingestion_clone_timeout_seconds: int = Field(default=120, ge=5)
@@ -105,6 +114,8 @@ class Settings(BaseSettings):
         "discord_application_id",
         "github_token",
         "github_webhook_secret",
+        "mcp_auth_tokens",
+        "mcp_github_external_url",
         mode="before",
     )
     @classmethod

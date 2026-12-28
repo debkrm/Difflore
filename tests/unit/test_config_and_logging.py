@@ -13,13 +13,18 @@ from difflore.core.logging import JsonFormatter, redact_secrets, request_id_var
 pytestmark = pytest.mark.unit
 
 
-def test_settings_defaults_and_secret_masking() -> None:
+def test_settings_defaults_and_secret_masking(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("LLM_PROVIDER", raising=False)
+    monkeypatch.delenv("EMBEDDING_PROVIDER", raising=False)
     settings = Settings(
+        _env_file=None,
         github_token="ghp_1234567890abcdefghijklmnop",
         discord_bot_token="discord-secret-token-value",
     )
     assert settings.llm_provider == "ollama"
     assert settings.embedding_provider == "hash"
+    assert settings.openai_base_url == "https://api.openai.com/v1"
+    assert settings.openai_model == "gpt-4o-mini"
     assert "ghp_1234567890" not in repr(settings.github_token)
     assert "discord-secret-token-value" not in repr(settings.discord_bot_token)
 

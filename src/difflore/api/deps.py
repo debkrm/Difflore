@@ -16,6 +16,7 @@ from difflore.core.redis_client import CacheStore, get_redis_client
 from difflore.db.session import get_db
 from difflore.docs.service import DocsService
 from difflore.fix.service import FixService
+from difflore.mcp.server import DiffloreMcpServer
 from difflore.pr.github import GitHubClient
 from difflore.pr.service import PrService
 from difflore.rag.embeddings import create_embedding_adapter
@@ -149,4 +150,17 @@ def get_docs_service(
         llm=llm,
         storage=storage,
         settings=settings,
+    )
+
+
+def get_mcp_server(
+    db: Session = Depends(get_db_session),
+    retrieval_service: RetrievalService = Depends(get_retrieval_service),
+    settings: Settings = Depends(get_app_settings),
+) -> DiffloreMcpServer:
+    """Provide workspace-scoped Difflore MCP server."""
+    return DiffloreMcpServer(
+        settings=settings,
+        db=db,
+        retrieval_service=retrieval_service,
     )

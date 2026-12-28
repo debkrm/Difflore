@@ -252,6 +252,21 @@ def format_discord_pr_reply(payload: dict[str, Any]) -> str:
     return f"{header}{diff_block}"[:DISCORD_MESSAGE_LIMIT]
 
 
+def _truncate_markdown_cleanly(text: str, limit: int) -> str:
+    """Truncate text at a newline or word boundary and close any open code fence."""
+    if len(text) <= limit:
+        return text
+    cutoff = max(0, limit - 12)
+    slice_text = text[:cutoff]
+    nl = slice_text.rfind("\n")
+    sp = slice_text.rfind(" ")
+    split_at = nl if nl > cutoff // 2 else (sp if sp > cutoff // 2 else cutoff)
+    truncated = slice_text[:split_at].rstrip()
+    if truncated.count("```") % 2 != 0:
+        truncated += "\n```"
+    return f"{truncated}\n..."
+
+
 def format_discord_fix_reply(payload: dict[str, Any]) -> str:
     """Format an `/api/v1/fix` response within Discord's 2000-char message limit."""
     repo = payload.get("repository", "")
@@ -274,7 +289,7 @@ def format_discord_fix_reply(payload: dict[str, Any]) -> str:
     footer = f"{diff_block}{plan_text}"
     max_body = DISCORD_MESSAGE_LIMIT - len(header) - len(footer) - 20
     if len(root_cause) > max_body:
-        root_cause = root_cause[: max(50, max_body)] + "..."
+        root_cause = _truncate_markdown_cleanly(root_cause, max(50, max_body))
     return f"{header}{root_cause}{footer}"[:DISCORD_MESSAGE_LIMIT]
 
 
@@ -298,7 +313,7 @@ def format_discord_ask_reply(payload: dict[str, Any]) -> str:
     footer = ("\n**Citations:**\n" + "\n".join(cite_lines)) if cite_lines else ""
     max_body = DISCORD_MESSAGE_LIMIT - len(header) - len(footer) - 20
     if len(answer) > max_body:
-        answer = answer[: max(50, max_body)] + "..."
+        answer = _truncate_markdown_cleanly(answer, max(50, max_body))
     return f"{header}{answer}{footer}"[:DISCORD_MESSAGE_LIMIT]
 
 

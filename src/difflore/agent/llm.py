@@ -182,8 +182,11 @@ class OpenAILLMAdapter:
             resp.raise_for_status()
             data = resp.json()
         except httpx.HTTPError as exc:
+            detail = ""
+            if isinstance(exc, httpx.HTTPStatusError):
+                detail = f" — {exc.response.text[:300]}"
             raise ServiceUnavailableError(
-                f"OpenAI request failed: {exc}",
+                f"OpenAI request failed: {exc}{detail}",
                 details={"provider": "openai", "model": self._model},
             ) from exc
 
@@ -391,6 +394,7 @@ def create_llm_adapter(settings: Settings | None = None) -> LLMAdapter:
         return OpenAILLMAdapter(
             api_key=cfg.openai_api_key.get_secret_value(),
             model=cfg.openai_model,
+            base_url=cfg.openai_base_url,
             timeout_seconds=cfg.llm_request_timeout_seconds,
         )
     if provider == "anthropic":

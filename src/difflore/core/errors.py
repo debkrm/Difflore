@@ -44,6 +44,11 @@ class ConflictError(DiffloreError):
     error_code = "conflict"
 
 
+class AuthorizationError(DiffloreError):
+    status_code = 403
+    error_code = "forbidden"
+
+
 class ValidationError(DiffloreError):
     status_code = 422
     error_code = "validation_error"
