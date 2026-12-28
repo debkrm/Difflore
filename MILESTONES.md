@@ -443,11 +443,11 @@ The deployment target for this roadmap is Docker and Docker Compose.
 
 ---
 
-### Milestone 10 — Evaluation, optimization, and fine-tuning
+### Milestone 10 — Evaluation, optimization, and corpus curation
 
-**Goal:** Improve model behavior only after retrieval and agent behavior are measurable.
+**Goal:** Measure and optimize retrieval and baseline model behavior, and curate a safe dataset for a separate neural network / transformer fine-tuning project.
 
-Fine-tuning is deliberately postponed until this final milestone. Many apparent model problems will be caused by poor chunking, retrieval, context construction, tool schemas, or evaluation—not by the base model itself.
+Fine-tuning is intentionally excluded from Difflore v1 and moved to a separate standalone neural network / transformer project. In Difflore v1, retrieval, chunking, context construction, tool schemas, and evaluation are measured and optimized first, and a license- and secret-filtered corpus is prepared for downstream use.
 
 **Work items**
 
@@ -459,26 +459,22 @@ Fine-tuning is deliberately postponed until this final milestone. Many apparent 
   - documentation tasks
   - tool-use traces
 - Compare the baseline model against retrieval, prompt, and reranking improvements.
-- Decide whether fine-tuning is justified for a specific task.
 - Build a safe training corpus from repository code and documentation with licensing and secret filtering.
 - Create train/validation/test splits by repository or project to avoid leakage.
-- Fine-tune a small model only for a narrow objective, such as code completion or bug-type classification.
-- Evaluate quality, latency, cost, security, and regression risk against the baseline.
-- Keep the baseline model as a fallback and support model versioning.
+- Keep the baseline model as the production runtime and support model versioning.
 
 **Deliverables**
 
-- Final evaluation report.
-- Curated and filtered training dataset.
-- Fine-tuned model experiment, if justified.
+- Final evaluation report (including rationale for separating neural network / transformer fine-tuning into a standalone project).
+- Curated and filtered training dataset (repository-split `train`/`val`/`test`).
 - Model registry/versioning notes.
-- Deployment recommendation: baseline, fine-tuned model, or hybrid routing.
+- Deployment recommendation: baseline model + hybrid retrieval.
 
 **Exit criteria**
 
-- The fine-tuned model demonstrates a meaningful improvement on held-out tasks.
-- It does not introduce unacceptable security, licensing, latency, or cost problems.
-- The project can roll back to the baseline model without data migration.
+- Representative benchmark and safe, repository-split training corpus are frozen and verified.
+- Retrieval and baseline model behavior are measured without introducing security, licensing, latency, or cost regressions.
+- Model versioning and rollback to the baseline configuration work without data migration.
 
 ---
 
@@ -497,10 +493,10 @@ Backend foundation
   -> /docs workflow
   -> MCP
   -> production hardening
-  -> evaluation and fine-tuning
+  -> evaluation, optimization, and corpus curation
 ```
 
-Do not make the agent write code before the read-only retrieval and evidence path is trustworthy. Do not fine-tune before you have a benchmark that can prove whether fine-tuning helped.
+Do not make the agent write code before the read-only retrieval and evidence path is trustworthy. Fine-tuning is separated into a standalone neural network / transformer project outside Difflore v1.
 
 ## 5. Recommended MVP definition
 
@@ -515,7 +511,7 @@ The MVP is complete when a user can:
 7. Approve the patch, run tests in an isolated workspace, and create a GitHub pull request.
 8. Inspect the conversation, tool calls, test output, and audit trail.
 
-Everything else—multiple chat surfaces, broad language coverage, advanced memory, more MCP servers, and fine-tuning—should follow this vertical slice.
+Everything else—multiple chat surfaces, broad language coverage, advanced memory, more MCP servers, and standalone transformer fine-tuning—should follow this vertical slice.
 
 ## 6. Scope guardrails
 

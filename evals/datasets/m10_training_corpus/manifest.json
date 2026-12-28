@@ -1,0 +1,48 @@
+{
+  "version": "1.0.0",
+  "generated_at": "2026-12-28T14:40:55.605887+00:00",
+  "source_commit_sha": "08b4ecedf392a1107878cfc808c444f199c233b1-dirty",
+  "working_tree_dirty": true,
+  "split_strategy": "by_repository",
+  "allowlisted_licenses": [
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "MIT",
+    "Unlicense"
+  ],
+  "accepted_repositories": [
+    {
+      "repo_id": "difflore-core",
+      "license": "MIT"
+    },
+    {
+      "repo_id": "difflore-docs",
+      "license": "MIT"
+    },
+    {
+      "repo_id": "sample-py-service",
+      "license": "MIT"
+    }
+  ],
+  "rejected_license_repositories": [],
+  "split_repositories": {
+    "train": [
+      "difflore-core"
+    ],
+    "val": [
+      "difflore-docs"
+    ],
+    "test": [
+      "sample-py-service"
+    ]
+  },
+  "counts": {
+    "train": 657,
+    "val": 81,
+    "test": 10
+  },
+  "filtered_secret_files": 0,
+  "ignored_files": 99
+}

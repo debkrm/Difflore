@@ -29,7 +29,7 @@ Difflore is a repository-aware AI engineering assistant that combines code-aware
 - **Additional Git Providers:** GitLab, Bitbucket, Azure DevOps, or self-hosted Gitea.
 - **Additional External MCP Connectors:** Jira, Linear, Confluence, Slack, and Postgres MCP servers.
 - **Mandatory Paid SaaS Dependencies:** Managed vector databases, S3-compatible object storage as a hard requirement (keep storage interface abstract for future S3 adapter), paid LLM APIs, or hosted CI/CD runners to run the core workflow.
-- **Model Fine-Tuning:** Deliberately deferred to Milestone 10 after retrieval, chunking, tool schemas, and evaluation baselines are measured.
+- **Model Fine-Tuning:** Excluded from Difflore v1 and separated into a standalone neural network / transformer project; Difflore v1 delivers evaluation baselines and a safe, repository-split training corpus in Milestone 10.
 - **Autonomous Unapproved Mutations:** No automatic code edits, commits, test executions with side effects, or PR creations without explicit user approval.
 - **Multi-Host Orchestration:** Kubernetes, Helm charts, or multi-region clustering (revisited only after single-host Docker Compose is stable).
 

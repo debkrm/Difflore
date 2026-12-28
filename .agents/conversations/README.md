@@ -19,7 +19,7 @@ Each milestone uses its own folder named `M<NN>-<slug>`:
 | Milestone 7 — Documentation generation and `/docs` | `M07-docs-generation` |
 | Milestone 8 — MCP tool server and external MCP integrations | `M08-mcp-server` |
 | Milestone 9 — Production hardening and Docker deployment | `M09-production-hardening` |
-| Milestone 10 — Evaluation, optimization, and fine-tuning | `M10-evaluation-finetuning` |
+| Milestone 10 — Evaluation, optimization, and corpus curation | `M10-evaluation-finetuning` |
 
 ## Files Inside Each Milestone Folder
 
