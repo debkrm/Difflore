@@ -452,11 +452,11 @@ def test_backup_restore_scripts_with_stubbed_binaries(tmp_path: Path) -> None:
     (bin_dir / "pg_restore").write_text("#!/usr/bin/env bash\ncat >/dev/null\n", encoding="utf-8")
     (bin_dir / "curl").write_text(
         "#!/usr/bin/env bash\n"
-        "for arg in \"$@\"; do\n"
-        "  if [[ \"$prev\" == \"-o\" ]]; then echo 'QDRANT_SNAP' > \"$arg\"; exit 0; fi\n"
-        "  prev=\"$arg\"\n"
+        'for arg in "$@"; do\n'
+        '  if [[ "$prev" == "-o" ]]; then echo \'QDRANT_SNAP\' > "$arg"; exit 0; fi\n'
+        '  prev="$arg"\n'
         "done\n"
-        "echo '{\"result\":{\"name\":\"snap-1\"}}'\n",
+        'echo \'{"result":{"name":"snap-1"}}\'\n',
         encoding="utf-8",
     )
     for tool in ("docker", "pg_dump", "pg_restore", "curl"):

@@ -22,6 +22,7 @@ def active_llm_model(settings: Settings) -> str:
         return settings.anthropic_model
     return settings.ollama_model
 
+
 # Pricing per 1,000,000 tokens in USD (input_per_1m, output_per_1m).
 # Local/free-build providers default to $0.00.
 MODEL_PRICING_PER_1M: dict[str, tuple[float, float]] = {

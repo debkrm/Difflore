@@ -194,7 +194,7 @@ class MetricsRegistry:
             for formatted, total in sorted(shared_sum.items()):
                 if formatted not in seen_summary_keys:
                     base_name = formatted.split("{", 1)[0]
-                    lbl = formatted[len(base_name):]
+                    lbl = formatted[len(base_name) :]
                     _emit_header(base_name, "summary")
                     lines.append(f"{base_name}_sum{lbl} {total}")
                     lines.append(f"{base_name}_count{lbl} {int(shared_count.get(formatted, 0))}")

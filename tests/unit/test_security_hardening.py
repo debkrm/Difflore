@@ -292,9 +292,7 @@ def test_cross_tenant_access_forbidden() -> None:
     assert client.get("/api/v1/audit/events", headers=bob_headers).json() == []
 
     # Bob cannot run retention globally or on Alice's workspace
-    assert (
-        client.post("/api/v1/governance/retention/run", headers=bob_headers).status_code == 403
-    )
+    assert client.post("/api/v1/governance/retention/run", headers=bob_headers).status_code == 403
     assert (
         client.post(
             f"/api/v1/governance/retention/run?workspace_id={ws_id}",

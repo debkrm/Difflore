@@ -191,8 +191,6 @@ def get_user_workspace_ids(db: Session, user_id: uuid.UUID) -> list[uuid.UUID]:
     """Return all workspace IDs the given user is a member of."""
     return list(
         db.scalars(
-            select(WorkspaceMembership.workspace_id).where(
-                WorkspaceMembership.user_id == user_id
-            )
+            select(WorkspaceMembership.workspace_id).where(WorkspaceMembership.user_id == user_id)
         ).all()
     )
