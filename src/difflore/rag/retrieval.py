@@ -6,14 +6,14 @@ import hashlib
 import json
 import logging
 import uuid
-from dataclasses import asdict, dataclass
-from typing import Any
+from dataclasses import asdict, dataclass, replace
+from typing import Any, Protocol
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from difflore.core.config import Settings, get_settings
-from difflore.core.errors import NotFoundError
+from difflore.core.errors import NotFoundError, ServiceUnavailableError, ValidationError
 from difflore.core.redis_client import CacheStore
 from difflore.db.models import Branch, CodeChunk, Repository
 from difflore.rag.embeddings import EmbeddingAdapter
@@ -63,6 +63,13 @@ class SearchResult:
     results: list[RetrievedChunk]
     assembled: AssembledContext
     cached: bool = False
+
+
+class Reranker(Protocol):
+    """Shared interface for lexical and neural cross-encoder rerankers."""
+
+    def rerank(self, query: str, candidates: list[RetrievedChunk]) -> list[RetrievedChunk]:
+        """Re-score and sort candidate chunks by relevance to query."""
 
 
 class SimpleLexicalReranker:
@@ -115,6 +122,102 @@ class SimpleLexicalReranker:
 
         reranked.sort(key=lambda c: c.score, reverse=True)
         return reranked
+
+
+_VALID_TRUNCATION_POLICIES = frozenset({"head_chars_with_header", "head_chars_only"})
+
+
+class CrossEncoderReranker:
+    """Neural cross-encoder reranker with explicit sequence length and truncation policy."""
+
+    def __init__(
+        self,
+        model_name: str = "cross-encoder/ms-marco-MiniLM-L6-v2",
+        *,
+        revision: str = "unspecified",
+        max_length: int = 512,
+        max_input_chars: int = 2000,
+        truncation_policy: str = "head_chars_with_header",
+        batch_size: int = 32,
+        device: str | None = None,
+    ) -> None:
+        if max_length < 16:
+            raise ValidationError("max_length must be >= 16", details={"max_length": max_length})
+        if max_input_chars < 64:
+            raise ValidationError(
+                "max_input_chars must be >= 64",
+                details={"max_input_chars": max_input_chars},
+            )
+        if truncation_policy not in _VALID_TRUNCATION_POLICIES:
+            raise ValidationError(
+                f"Unsupported truncation_policy: {truncation_policy}",
+                details={
+                    "truncation_policy": truncation_policy,
+                    "supported": sorted(_VALID_TRUNCATION_POLICIES),
+                },
+            )
+        self.model_name = model_name
+        self.revision = revision
+        self.max_length = max_length
+        self.max_input_chars = max_input_chars
+        self.truncation_policy = truncation_policy
+        self.batch_size = batch_size
+        self.device = device
+        self._model: Any | None = None
+
+    def config_metadata(self) -> dict[str, Any]:
+        """Return canonical reranker configuration and truncation policy metadata."""
+        return {
+            "reranker_type": "cross_encoder",
+            "model_name": self.model_name,
+            "revision": self.revision,
+            "max_length": self.max_length,
+            "max_input_chars": self.max_input_chars,
+            "truncation_policy": self.truncation_policy,
+        }
+
+    def format_candidate(self, item: RetrievedChunk) -> str:
+        """Format and truncate a candidate chunk according to the configured truncation policy."""
+        if self.truncation_policy == "head_chars_with_header":
+            raw = f"{item.symbol_name} ({item.symbol_type}) in {item.file_path}\n{item.content}"
+        else:
+            raw = item.content
+        return raw[: self.max_input_chars]
+
+    def _get_model(self) -> Any:
+        if self._model is None:
+            try:
+                from sentence_transformers import CrossEncoder
+            except ImportError as exc:
+                raise ServiceUnavailableError(
+                    "sentence-transformers is not installed; install difflore[ml]",
+                    details={"reranker_model": self.model_name},
+                ) from exc
+            kwargs: dict[str, Any] = {"max_length": self.max_length}
+            if self.device is not None:
+                kwargs["device"] = self.device
+            rev = (self.revision or "").strip()
+            if rev and rev != "unspecified":
+                kwargs["revision"] = rev
+            self._model = CrossEncoder(self.model_name, **kwargs)
+        return self._model
+
+    def rerank(self, query: str, candidates: list[RetrievedChunk]) -> list[RetrievedChunk]:
+        if not candidates:
+            return []
+        model = self._get_model()
+        pairs = [(query, self.format_candidate(item)) for item in candidates]
+        raw_scores = model.predict(
+            pairs,
+            batch_size=self.batch_size,
+            show_progress_bar=False,
+        )
+        scored: list[tuple[float, int, RetrievedChunk]] = []
+        for idx, (item, raw_score) in enumerate(zip(candidates, raw_scores, strict=True)):
+            score_val = float(raw_score)
+            scored.append((score_val, -idx, replace(item, score=round(score_val, 6))))
+        scored.sort(key=lambda entry: (entry[0], entry[1]), reverse=True)
+        return [entry[2] for entry in scored]
 
 
 def deduplicate_overlapping_chunks(chunks: list[RetrievedChunk]) -> list[RetrievedChunk]:
@@ -200,7 +303,7 @@ class RetrievalService:
         embedder: EmbeddingAdapter,
         *,
         cache: CacheStore | None = None,
-        reranker: SimpleLexicalReranker | None = None,
+        reranker: Reranker | None = None,
         settings: Settings | None = None,
     ) -> None:
         self.store = store
@@ -280,6 +383,12 @@ class RetrievalService:
             except Exception:
                 logger.debug("Skipping retrieval generation bump on Redis error")
 
+    def _reranker_cache_identity(self) -> dict[str, Any]:
+        meta_fn = getattr(self.reranker, "config_metadata", None)
+        if callable(meta_fn):
+            return dict(meta_fn())
+        return {"reranker_type": type(self.reranker).__name__}
+
     def _retrieval_cache_key(
         self,
         query: str,
@@ -295,6 +404,7 @@ class RetrievalService:
             "mode": mode,
             "top_k": top_k,
             "rerank": rerank,
+            "reranker": self._reranker_cache_identity() if rerank else None,
             "char_budget": char_budget,
             "filters": asdict(filters) if filters else None,
             "model": self.embedder.model_name,
