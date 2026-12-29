@@ -6,7 +6,7 @@
   </p>
   <p>
     <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT" /></a>
-    <img src="https://img.shields.io/badge/Version-v1.0.0-brightgreen.svg" alt="Version: v1.0.0" />
+    <img src="https://img.shields.io/badge/Version-v1.1.0-brightgreen.svg" alt="Version: v1.1.0" />
     <img src="https://img.shields.io/badge/Python-3.11%2B-3776AB.svg" alt="Python 3.11+" />
     <img src="https://img.shields.io/badge/Deploy-Docker%20Compose-2496ED.svg" alt="Docker Compose" />
   </p>
@@ -26,6 +26,7 @@ Every mutating action (`write_file`, `apply_patch`, `run_tests`, `create_branch`
 - **Approval-Gated `/pr` & `/docs` Workflows:** Generates code or grounded documentation patches, runs allowlisted tests in an isolated workspace, and opens GitHub PRs only after explicit approval.
 - **MCP Server & External Integrations:** Workspace-scoped Model Context Protocol server (`difflore-mcp` stdio & HTTP JSON-RPC) with GitHub MCP adapter.
 - **Production Hardened (v1.0.0):** Caddy TLS termination, HMAC-SHA256 bearer auth & workspace RBAC, per-user/workspace Redis rate limits, Prometheus `/metrics`, `/health/alerts`, RQ dead-letter queue replay, PostgreSQL + Qdrant backup/restore scripts, and cost/usage attribution.
+- **Reproducible Evaluation Suite (v1.1.0):** Experiment-fingerprinted Qdrant collections, `embed_query`/`embed_documents` separation, BGE + Cross-Encoder acceptance gates, 90-case `dev`/`frozen_test` benchmark, isolated patch verification, and multi-provider LLM runner (`offline`, `ollama`, `groq`, `gemini`).
 - **Free-Build Ready:** Runs 100% locally with Ollama (`llama3.1:8b`) and Sentence Transformers / hash embeddings with `$0.00` SaaS cost; optional Groq, Google Gemini, OpenAI, and Anthropic adapters sit behind the same `LLMAdapter` interface.
 
 ## Architecture & Stack
