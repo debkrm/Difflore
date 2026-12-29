@@ -18,6 +18,7 @@ from difflore.core.redis_client import CacheStore
 logger = logging.getLogger(__name__)
 
 _TOKEN_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*|[0-9]+")
+BGE_QUERY_INSTRUCTION = "Represent this sentence for searching relevant passages: "
 
 
 class EmbeddingAdapter(ABC):
@@ -127,7 +128,11 @@ class SentenceTransformersEmbeddingAdapter(EmbeddingAdapter):
                     "or use ollama/hash",
                     details={"embedding_provider": "sentence_transformers"},
                 ) from exc
-            self._model = SentenceTransformer(self.model_name)
+            kwargs: dict[str, Any] = {}
+            rev = (self.revision or "").strip()
+            if rev and rev != "unspecified":
+                kwargs["revision"] = rev
+            self._model = SentenceTransformer(self.model_name, **kwargs)
         return self._model
 
     def embed_texts(self, texts: list[str]) -> list[list[float]]:

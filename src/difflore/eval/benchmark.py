@@ -141,7 +141,7 @@ def run_m10_retrieval_comparison(
         chunks,
         vectors,
         repo_full_name="debkrm/difflore",
-        branch_names={c.branch_id: "main" for c in chunks},
+        branch_names={str(c.branch_id): "main" for c in chunks},
     )
 
     reranker = SimpleLexicalReranker()
