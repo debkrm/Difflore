@@ -33,6 +33,8 @@ def test_settings_empty_string_secrets_normalize_to_none() -> None:
     settings = Settings(
         openai_api_key="",
         anthropic_api_key="   ",
+        groq_api_key="",
+        gemini_api_key="  ",
         discord_bot_token="",
         discord_application_id="",
         github_token="",
@@ -40,6 +42,8 @@ def test_settings_empty_string_secrets_normalize_to_none() -> None:
     )
     assert settings.openai_api_key is None
     assert settings.anthropic_api_key is None
+    assert settings.groq_api_key is None
+    assert settings.gemini_api_key is None
     assert settings.discord_bot_token is None
     assert settings.discord_application_id is None
     assert settings.github_token is None
@@ -51,6 +55,10 @@ def test_redact_secrets_masks_tokens_and_dsn_passwords() -> None:
         "token=ghp_1234567890abcdefghijklmnop "
         "pat=github_pat_1234567890abcdefghij "
         "openai=sk-1234567890abcdefghijklmnop "
+        "groq=gsk_1234567890abcdefghijklmnop "
+        "gemini=AIzaSyDummySecretValue1234567890 "
+        "gemini_aq=AQ.Ab8RN6DummySecretValue1234567890 "
+        "url=https://generativelanguage.googleapis.com/v1beta/models?key=secretparam123 "
         "auth='Bearer supersecretjwtvalue123' "
         "dsn=postgresql+psycopg://difflore:supersecret@postgres:5432/difflore"
     )
@@ -58,6 +66,10 @@ def test_redact_secrets_masks_tokens_and_dsn_passwords() -> None:
     assert "ghp_1234567890" not in redacted
     assert "github_pat_1234567890" not in redacted
     assert "sk-1234567890" not in redacted
+    assert "gsk_1234567890" not in redacted
+    assert "AIzaSyDummySecretValue" not in redacted
+    assert "AQ.Ab8RN6DummySecretValue" not in redacted
+    assert "secretparam123" not in redacted
     assert "supersecretjwtvalue123" not in redacted
     assert "supersecret@" not in redacted
     assert "[REDACTED_GITHUB_TOKEN]" in redacted

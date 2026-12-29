@@ -15,6 +15,10 @@ request_id_var: ContextVar[str | None] = ContextVar("request_id", default=None)
 _SECRET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"(ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})"), "[REDACTED_GITHUB_TOKEN]"),
     (re.compile(r"(sk-[A-Za-z0-9_-]{20,})"), "[REDACTED_API_KEY]"),
+    (re.compile(r"(gsk_[A-Za-z0-9_-]{20,})"), "[REDACTED_API_KEY]"),
+    (re.compile(r"(AIza[A-Za-z0-9_-]{20,})"), "[REDACTED_API_KEY]"),
+    (re.compile(r"(AQ\.[A-Za-z0-9_-]{20,})"), "[REDACTED_API_KEY]"),
+    (re.compile(r"([?&]key=)[^&\s\"']+"), r"\1[REDACTED]"),
     (re.compile(r"(Bearer\s+)[A-Za-z0-9._\-+/=]{12,}", re.IGNORECASE), r"\1[REDACTED]"),
     (re.compile(r"([a-zA-Z0-9+.-]+://[^:\s/@]+:)[^@\s/]+(@)"), r"\1[REDACTED]\2"),
 )

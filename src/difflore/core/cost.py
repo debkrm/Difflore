@@ -20,6 +20,10 @@ def active_llm_model(settings: Settings) -> str:
         return settings.openai_model
     if provider == "anthropic":
         return settings.anthropic_model
+    if provider == "groq":
+        return settings.groq_model
+    if provider == "gemini":
+        return settings.gemini_model
     return settings.ollama_model
 
 

@@ -55,6 +55,10 @@ class Settings(BaseSettings):
     openai_base_url: str = Field(default="https://api.openai.com/v1")
     openai_model: str = Field(default="gpt-4o-mini")
     anthropic_model: str = Field(default="claude-3-5-sonnet-latest")
+    groq_base_url: str = Field(default="https://api.groq.com/openai/v1")
+    groq_model: str = Field(default="openai/gpt-oss-120b")
+    gemini_base_url: str = Field(default="https://generativelanguage.googleapis.com/v1beta")
+    gemini_model: str = Field(default="gemini-3.5-flash-lite")
     llm_request_timeout_seconds: float = Field(default=120.0, gt=1.0)
     embedding_provider: str = Field(default="hash")
     embedding_model: str = Field(default="BAAI/bge-small-en-v1.5")
@@ -77,6 +81,8 @@ class Settings(BaseSettings):
     # Optional Hosted LLM Credentials
     openai_api_key: SecretStr | None = Field(default=None)
     anthropic_api_key: SecretStr | None = Field(default=None)
+    groq_api_key: SecretStr | None = Field(default=None)
+    gemini_api_key: SecretStr | None = Field(default=None)
 
     # Discord Gateway Bot
     discord_bot_token: SecretStr | None = Field(default=None)
@@ -134,6 +140,8 @@ class Settings(BaseSettings):
         "embedding_dimension",
         "openai_api_key",
         "anthropic_api_key",
+        "groq_api_key",
+        "gemini_api_key",
         "discord_bot_token",
         "discord_application_id",
         "github_token",
@@ -157,6 +165,8 @@ class Settings(BaseSettings):
             "auth_bootstrap_secret",
             "openai_api_key",
             "anthropic_api_key",
+            "groq_api_key",
+            "gemini_api_key",
             "discord_bot_token",
             "github_token",
             "github_webhook_secret",
