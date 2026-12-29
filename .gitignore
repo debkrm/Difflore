@@ -22,7 +22,8 @@ htmlcov/
 .env.*
 !.env.example
 LOCAL_RUNBOOK.md
-EVAL_METRICS_NOTES.md
+v1.1_roadmap.md
+v1.2_roadmap.md
 
 # Local runtime artifacts and databases
 artifacts/*
