@@ -128,7 +128,11 @@ class SentenceTransformersEmbeddingAdapter(EmbeddingAdapter):
                     "or use ollama/hash",
                     details={"embedding_provider": "sentence_transformers"},
                 ) from exc
-            self._model = SentenceTransformer(self.model_name)
+            kwargs: dict[str, Any] = {}
+            rev = (self.revision or "").strip()
+            if rev and rev != "unspecified":
+                kwargs["revision"] = rev
+            self._model = SentenceTransformer(self.model_name, **kwargs)
         return self._model
 
     def embed_texts(self, texts: list[str]) -> list[list[float]]:

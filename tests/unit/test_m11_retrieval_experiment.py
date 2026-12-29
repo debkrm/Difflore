@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import json
+import sys
+import types
 import uuid
 from pathlib import Path
+from typing import Any
 
 import pytest
 from qdrant_client import QdrantClient
@@ -16,7 +19,11 @@ from difflore.eval.retrieval_experiment import (
     load_retrieval_experiment_cases,
     run_pr2_retrieval_experiment,
 )
-from difflore.rag.embeddings import BGE_QUERY_INSTRUCTION, HashEmbeddingAdapter
+from difflore.rag.embeddings import (
+    BGE_QUERY_INSTRUCTION,
+    HashEmbeddingAdapter,
+    SentenceTransformersEmbeddingAdapter,
+)
 from difflore.rag.qdrant_store import QdrantChunkStore
 
 pytestmark = pytest.mark.unit
@@ -236,3 +243,69 @@ def test_pr2_retrieval_experiment_runs_dev_selection_and_frozen_confirmation() -
     assert frozen["cases"] == 2
     assert frozen["baseline_bm25"]["overall"]["recall_at_k"] == 1.0
     assert frozen["selected_configuration"]["overall"]["count"] == 2
+
+
+def test_sentence_transformers_adapter_forwards_immutable_revision_to_model(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    constructor_calls: list[tuple[str, dict[str, Any]]] = []
+    pinned_rev = "5c38ec7c405ec4b44b94cc5a9bb96e735b38267a"
+
+    class _FakeSentenceTransformer:
+        def __init__(self, model_name: str, **kwargs: Any) -> None:
+            constructor_calls.append((model_name, kwargs))
+            self._inner = HashEmbeddingAdapter(dimension=384)
+
+        def encode(self, texts: list[str], normalize_embeddings: bool = True) -> list[list[float]]:
+            assert normalize_embeddings is True
+            return self._inner.embed_texts(texts)
+
+    fake_mod = types.ModuleType("sentence_transformers")
+    fake_mod.SentenceTransformer = _FakeSentenceTransformer  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "sentence_transformers", fake_mod)
+
+    from scripts.run_bge_retrieval_experiment import build_experiment_embedders
+
+    # Live runner must reject empty or unspecified revision
+    for bad_rev in ("", "unspecified", "   "):
+        with pytest.raises(ValueError, match="immutable --revision"):
+            build_experiment_embedders(
+                offline=False,
+                model_name="BAAI/bge-small-en-v1.5",
+                dimension=384,
+                revision=bad_rev,
+            )
+
+    raw_emb, inst_emb = build_experiment_embedders(
+        offline=False,
+        model_name="BAAI/bge-small-en-v1.5",
+        dimension=384,
+        revision=pinned_rev,
+    )
+    assert isinstance(raw_emb, SentenceTransformersEmbeddingAdapter)
+    assert isinstance(inst_emb, SentenceTransformersEmbeddingAdapter)
+
+    raw_emb.embed_documents(["def foo(): pass"])
+    inst_emb.embed_query("foo")
+
+    assert constructor_calls == [
+        ("BAAI/bge-small-en-v1.5", {"revision": pinned_rev}),
+        ("BAAI/bge-small-en-v1.5", {"revision": pinned_rev}),
+    ]
+
+    report = run_pr2_retrieval_experiment(
+        Path("."),
+        dev_dataset_path=Path("evals/datasets/m11_retrieval_dev.json"),
+        frozen_dataset_path=Path("evals/datasets/m10_frozen_benchmark.json"),
+        raw_embedder=raw_emb,
+        instructed_embedder=inst_emb,
+        top_k=8,
+        candidate_k=16,
+        warmup_queries=0,
+        weighted_vector_grid=(0.5,),
+    )
+    assert report["variants"]["raw_query"]["collection"]["metadata"]["revision"] == pinned_rev
+    assert (
+        report["variants"]["bge_instructed_query"]["collection"]["metadata"]["revision"]
+        == pinned_rev
+    )

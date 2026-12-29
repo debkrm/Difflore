@@ -10,9 +10,46 @@ from pathlib import Path
 from difflore.eval.retrieval_experiment import run_pr2_retrieval_experiment
 from difflore.rag.embeddings import (
     BGE_QUERY_INSTRUCTION,
+    EmbeddingAdapter,
     HashEmbeddingAdapter,
     SentenceTransformersEmbeddingAdapter,
 )
+
+
+def build_experiment_embedders(
+    *,
+    offline: bool,
+    model_name: str,
+    dimension: int,
+    revision: str,
+) -> tuple[EmbeddingAdapter, EmbeddingAdapter]:
+    """Build raw and BGE-instructed embedders, requiring an explicit revision for live runs."""
+    if offline:
+        return (
+            HashEmbeddingAdapter(dimension=64),
+            HashEmbeddingAdapter(dimension=64, query_prefix=BGE_QUERY_INSTRUCTION),
+        )
+    rev = revision.strip()
+    if not rev or rev == "unspecified":
+        raise ValueError(
+            "An explicit immutable --revision (e.g. commit SHA) is required for live "
+            "experiments; 'unspecified' is not allowed."
+        )
+    return (
+        SentenceTransformersEmbeddingAdapter(
+            model_name=model_name,
+            dimension=dimension,
+            normalize_embeddings=True,
+            revision=rev,
+        ),
+        SentenceTransformersEmbeddingAdapter(
+            model_name=model_name,
+            dimension=dimension,
+            query_prefix=BGE_QUERY_INSTRUCTION,
+            normalize_embeddings=True,
+            revision=rev,
+        ),
+    )
 
 
 def main() -> None:
@@ -33,33 +70,26 @@ def main() -> None:
     )
     parser.add_argument("--offline", action="store_true", help="Use HashEmbeddingAdapter(64).")
     parser.add_argument("--model", default="BAAI/bge-small-en-v1.5")
-    parser.add_argument("--revision", default="unspecified")
+    parser.add_argument(
+        "--revision",
+        default="",
+        help="Required immutable Hugging Face commit SHA for live runs.",
+    )
     parser.add_argument("--dimension", type=int, default=384)
     parser.add_argument("--top-k", type=int, default=8)
     parser.add_argument("--candidate-k", type=int, default=16)
     parser.add_argument("--warmup-queries", type=int, default=1)
     args = parser.parse_args()
 
-    if args.offline:
-        raw_embedder = HashEmbeddingAdapter(dimension=64)
-        instructed_embedder = HashEmbeddingAdapter(
-            dimension=64,
-            query_prefix=BGE_QUERY_INSTRUCTION,
-        )
-    else:
-        raw_embedder = SentenceTransformersEmbeddingAdapter(
+    try:
+        raw_embedder, instructed_embedder = build_experiment_embedders(
+            offline=args.offline,
             model_name=args.model,
             dimension=args.dimension,
-            normalize_embeddings=True,
             revision=args.revision,
         )
-        instructed_embedder = SentenceTransformersEmbeddingAdapter(
-            model_name=args.model,
-            dimension=args.dimension,
-            query_prefix=BGE_QUERY_INSTRUCTION,
-            normalize_embeddings=True,
-            revision=args.revision,
-        )
+    except ValueError as exc:
+        parser.error(str(exc))
 
     report = run_pr2_retrieval_experiment(
         args.repo_root,
