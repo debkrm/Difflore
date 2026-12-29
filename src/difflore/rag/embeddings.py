@@ -25,23 +25,55 @@ class EmbeddingAdapter(ABC):
 
     model_name: str
     dimension: int
+    query_prefix: str = ""
+    document_prefix: str = ""
+    normalization: bool = True
+    revision: str = "unspecified"
 
     @abstractmethod
     def embed_texts(self, texts: list[str]) -> list[list[float]]:
-        """Generate dense embedding vectors for a batch of texts."""
+        """Generate dense embedding vectors for a batch of texts (alias for raw texts)."""
+
+    def embed_documents(self, texts: list[str]) -> list[list[float]]:
+        """Generate dense embedding vectors for document chunks (applying document_prefix)."""
+        if not texts:
+            return []
+        prefix = getattr(self, "document_prefix", "")
+        prefixed = [f"{prefix}{t}" for t in texts] if prefix else texts
+        return self.embed_texts(prefixed)
 
     def embed_query(self, text: str) -> list[float]:
-        """Generate a dense embedding vector for a single search query."""
-        vectors = self.embed_texts([text])
+        """Generate a dense embedding vector for a search query (applying query_prefix)."""
+        prefix = getattr(self, "query_prefix", "")
+        query = f"{prefix}{text}" if prefix else text
+        vectors = self.embed_texts([query])
         return vectors[0]
+
+    def prefix_config(self) -> dict[str, str]:
+        """Return canonical query/document prefix configuration for fingerprinting."""
+        return {
+            "query_prefix": getattr(self, "query_prefix", ""),
+            "document_prefix": getattr(self, "document_prefix", ""),
+        }
 
 
 class HashEmbeddingAdapter(EmbeddingAdapter):
     """Zero-dependency deterministic local embedding adapter for offline/test execution."""
 
-    def __init__(self, dimension: int = 384, model_name: str = "difflore-hash-v1") -> None:
+    def __init__(
+        self,
+        dimension: int = 384,
+        model_name: str = "difflore-hash-v1",
+        *,
+        query_prefix: str = "",
+        document_prefix: str = "",
+    ) -> None:
         self.dimension = dimension
         self.model_name = model_name
+        self.query_prefix = query_prefix
+        self.document_prefix = document_prefix
+        self.normalization = True
+        self.revision = "deterministic-v1"
 
     def _embed_one(self, text: str) -> list[float]:
         vec = [0.0] * self.dimension
@@ -71,9 +103,18 @@ class SentenceTransformersEmbeddingAdapter(EmbeddingAdapter):
         self,
         model_name: str = "BAAI/bge-small-en-v1.5",
         dimension: int = 384,
+        *,
+        query_prefix: str = "",
+        document_prefix: str = "",
+        normalize_embeddings: bool = True,
+        revision: str = "unspecified",
     ) -> None:
         self.model_name = model_name
         self.dimension = dimension
+        self.query_prefix = query_prefix
+        self.document_prefix = document_prefix
+        self.normalization = normalize_embeddings
+        self.revision = revision
         self._model: Any | None = None
 
     def _get_model(self) -> Any:
@@ -93,7 +134,7 @@ class SentenceTransformersEmbeddingAdapter(EmbeddingAdapter):
         if not texts:
             return []
         model = self._get_model()
-        raw = model.encode(texts, normalize_embeddings=True)
+        raw = model.encode(texts, normalize_embeddings=self.normalization)
         vectors = [[float(x) for x in row] for row in raw]
         _validate_dimensions(vectors, self.dimension, provider="sentence_transformers")
         return vectors
@@ -108,11 +149,19 @@ class OllamaEmbeddingAdapter(EmbeddingAdapter):
         model_name: str = "nomic-embed-text",
         dimension: int = 768,
         timeout_seconds: float = 30.0,
+        *,
+        query_prefix: str = "",
+        document_prefix: str = "",
+        revision: str = "unspecified",
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self.model_name = model_name
         self.dimension = dimension
         self.timeout_seconds = timeout_seconds
+        self.query_prefix = query_prefix
+        self.document_prefix = document_prefix
+        self.normalization = False
+        self.revision = revision
 
     def embed_texts(self, texts: list[str]) -> list[list[float]]:
         if not texts:
@@ -150,12 +199,20 @@ class OpenAIEmbeddingAdapter(EmbeddingAdapter):
         dimension: int = 1536,
         base_url: str = "https://api.openai.com/v1",
         timeout_seconds: float = 30.0,
+        *,
+        query_prefix: str = "",
+        document_prefix: str = "",
+        revision: str = "unspecified",
     ) -> None:
         self.api_key = api_key
         self.model_name = model_name
         self.dimension = dimension
         self.base_url = base_url.rstrip("/")
         self.timeout_seconds = timeout_seconds
+        self.query_prefix = query_prefix
+        self.document_prefix = document_prefix
+        self.normalization = True
+        self.revision = revision
 
     def embed_texts(self, texts: list[str]) -> list[list[float]]:
         if not texts:
@@ -194,23 +251,37 @@ class CachedEmbeddingAdapter(EmbeddingAdapter):
         self.ttl_seconds = ttl_seconds
         self.model_name = inner.model_name
         self.dimension = inner.dimension
+        self.query_prefix = getattr(inner, "query_prefix", "")
+        self.document_prefix = getattr(inner, "document_prefix", "")
+        self.normalization = getattr(inner, "normalization", True)
+        self.revision = getattr(inner, "revision", "unspecified")
 
-    def _cache_key(self, text: str) -> str:
-        digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
-        return f"emb:{self.model_name}:{self.dimension}:{digest}"
+    def _cache_key(self, text: str, *, kind: str = "raw") -> str:
+        if kind == "raw":
+            digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+            return f"emb:{self.model_name}:{self.dimension}:{digest}"
+        prefix = self.query_prefix if kind == "query" else self.document_prefix
+        digest = hashlib.sha256(f"{prefix}\0{text}".encode()).hexdigest()
+        return f"emb:{kind}:{self.model_name}:{self.dimension}:{digest}"
 
-    def embed_texts(self, texts: list[str]) -> list[list[float]]:
+    def _embed_with_cache(
+        self,
+        texts: list[str],
+        *,
+        kind: str,
+        compute_fn: Any,
+    ) -> list[list[float]]:
         if not texts:
             return []
         if self.cache is None or self.ttl_seconds <= 0:
-            return self.inner.embed_texts(texts)
+            return list(compute_fn(texts))
 
         results: list[list[float] | None] = [None] * len(texts)
         missing_indices: list[int] = []
         missing_texts: list[str] = []
 
         for idx, text in enumerate(texts):
-            key = self._cache_key(text)
+            key = self._cache_key(text, kind=kind)
             try:
                 cached = self.cache.get_json(key)
             except Exception:
@@ -222,12 +293,12 @@ class CachedEmbeddingAdapter(EmbeddingAdapter):
                 missing_texts.append(text)
 
         if missing_texts:
-            computed = self.inner.embed_texts(missing_texts)
+            computed = list(compute_fn(missing_texts))
             for idx, vec in zip(missing_indices, computed, strict=True):
                 results[idx] = vec
                 try:
                     self.cache.set_json(
-                        self._cache_key(texts[idx]),
+                        self._cache_key(texts[idx], kind=kind),
                         vec,
                         ttl_seconds=self.ttl_seconds,
                     )
@@ -235,6 +306,19 @@ class CachedEmbeddingAdapter(EmbeddingAdapter):
                     logger.debug("Skipping embedding cache write on Redis error")
 
         return [vec for vec in results if vec is not None]
+
+    def embed_texts(self, texts: list[str]) -> list[list[float]]:
+        return self._embed_with_cache(texts, kind="raw", compute_fn=self.inner.embed_texts)
+
+    def embed_documents(self, texts: list[str]) -> list[list[float]]:
+        return self._embed_with_cache(texts, kind="doc", compute_fn=self.inner.embed_documents)
+
+    def embed_query(self, text: str) -> list[float]:
+        return self._embed_with_cache(
+            [text],
+            kind="query",
+            compute_fn=lambda batch: [self.inner.embed_query(batch[0])],
+        )[0]
 
 
 _DEFAULT_DIMENSIONS: dict[str, int] = {

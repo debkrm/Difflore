@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import logging
 from functools import lru_cache
+from importlib.metadata import PackageNotFoundError
+from importlib.metadata import version as pkg_version
 
 from tree_sitter import Language, Parser
 
@@ -57,3 +59,11 @@ def create_parser(language_name: str) -> Parser | None:
     if lang is None:
         return None
     return Parser(lang)
+
+
+def get_parser_version() -> str:
+    """Return the installed Tree-sitter parser version string."""
+    try:
+        return f"tree-sitter-{pkg_version('tree-sitter')}"
+    except PackageNotFoundError:
+        return "tree-sitter-unknown"

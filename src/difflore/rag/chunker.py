@@ -13,6 +13,22 @@ from tree_sitter import Node
 from difflore.rag.filters import detect_language, is_test_file
 from difflore.rag.parsers import create_parser
 
+DEFAULT_FALLBACK_MAX_LINES = 120
+DEFAULT_FALLBACK_OVERLAP_LINES = 20
+
+
+def get_chunking_config(
+    *,
+    fallback_max_lines: int = DEFAULT_FALLBACK_MAX_LINES,
+    fallback_overlap_lines: int = DEFAULT_FALLBACK_OVERLAP_LINES,
+) -> dict[str, Any]:
+    """Return canonical chunking configuration for experiment fingerprinting."""
+    return {
+        "strategy": "tree_sitter_with_text_fallback",
+        "fallback_max_lines": fallback_max_lines,
+        "fallback_overlap_lines": fallback_overlap_lines,
+    }
+
 
 @dataclass(frozen=True)
 class ChunkCandidate:
@@ -587,8 +603,8 @@ def chunk_file(
     rel_path: Path,
     content_bytes: bytes,
     *,
-    fallback_max_lines: int = 120,
-    fallback_overlap_lines: int = 20,
+    fallback_max_lines: int = DEFAULT_FALLBACK_MAX_LINES,
+    fallback_overlap_lines: int = DEFAULT_FALLBACK_OVERLAP_LINES,
 ) -> list[ChunkCandidate]:
     """Parse and semantically chunk a file, falling back safely to text windows."""
     language = detect_language(rel_path)
