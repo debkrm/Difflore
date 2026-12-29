@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 import uuid
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Literal
 
 from qdrant_client import QdrantClient, models
@@ -16,6 +17,22 @@ from difflore.core.errors import ValidationError
 from difflore.db.models import CodeChunk
 
 RetrievalMode = Literal["vector", "lexical", "hybrid"]
+RetrievalStrategy = Literal[
+    "bm25_only",
+    "vector_only",
+    "hybrid_rrf",
+    "hybrid_weighted",
+    "bm25_candidates_vector_rescore",
+]
+_VALID_STRATEGIES = frozenset(
+    {
+        "bm25_only",
+        "vector_only",
+        "hybrid_rrf",
+        "hybrid_weighted",
+        "bm25_candidates_vector_rescore",
+    }
+)
 
 _META_COLLECTION_NAME = "_difflore_collection_metadata"
 _DISTANCE_METRICS: dict[str, models.Distance] = {
@@ -554,3 +571,134 @@ class QdrantChunkStore:
             fetch_limit *= 2
 
         return results
+
+    @staticmethod
+    def _normalize_scores(chunks: list[RetrievedChunk]) -> dict[str, float]:
+        if not chunks:
+            return {}
+        scores = [c.score for c in chunks]
+        lo = min(scores)
+        hi = max(scores)
+        if hi == lo:
+            return {c.chunk_id: (1.0 if hi > 0.0 else 0.0) for c in chunks}
+        span = hi - lo
+        return {c.chunk_id: (c.score - lo) / span for c in chunks}
+
+    def _dense_similarity(self, query_vec: list[float], doc_vec: list[float]) -> float:
+        if self.distance_metric == "dot":
+            return sum(a * b for a, b in zip(query_vec, doc_vec, strict=True))
+        if self.distance_metric == "euclid":
+            return -math.sqrt(sum((a - b) ** 2 for a, b in zip(query_vec, doc_vec, strict=True)))
+        dot = sum(a * b for a, b in zip(query_vec, doc_vec, strict=True))
+        q_norm = math.sqrt(sum(a * a for a in query_vec))
+        d_norm = math.sqrt(sum(b * b for b in doc_vec))
+        if q_norm == 0.0 or d_norm == 0.0:
+            return 0.0
+        return dot / (q_norm * d_norm)
+
+    def search_strategy(
+        self,
+        query_text: str,
+        query_vector: list[float] | None,
+        *,
+        strategy: RetrievalStrategy = "hybrid_rrf",
+        top_k: int = 8,
+        candidate_k: int = 16,
+        vector_weight: float = 0.5,
+        bm25_weight: float = 0.5,
+        filters: RetrievalFilters | None = None,
+    ) -> list[RetrievedChunk]:
+        """Execute one of the 5 PR2 retrieval/fusion strategies."""
+        if strategy not in _VALID_STRATEGIES:
+            raise ValidationError(
+                f"Unsupported retrieval strategy: {strategy}",
+                details={"strategy": strategy},
+            )
+        if strategy != "bm25_only" and query_vector is None:
+            raise ValidationError(
+                f"query_vector is required for strategy '{strategy}'",
+                details={"strategy": strategy},
+            )
+
+        if strategy == "bm25_only":
+            return self.search(query_text, None, mode="lexical", top_k=top_k, filters=filters)
+        if strategy == "vector_only":
+            return self.search(
+                query_text, query_vector, mode="vector", top_k=top_k, filters=filters
+            )
+        if strategy == "hybrid_rrf":
+            return self.search(
+                query_text, query_vector, mode="hybrid", top_k=top_k, filters=filters
+            )
+
+        assert query_vector is not None
+
+        if strategy == "hybrid_weighted":
+            if vector_weight < 0.0 or bm25_weight < 0.0 or (vector_weight + bm25_weight) <= 0.0:
+                raise ValidationError(
+                    "vector_weight and bm25_weight must be non-negative with positive sum",
+                    details={"vector_weight": vector_weight, "bm25_weight": bm25_weight},
+                )
+            total_w = vector_weight + bm25_weight
+            w_vec = vector_weight / total_w
+            w_bm25 = bm25_weight / total_w
+
+            pool_k = max(candidate_k, top_k * 2)
+            bm25_hits = self.search(query_text, None, mode="lexical", top_k=pool_k, filters=filters)
+            vec_hits = self.search(
+                query_text, query_vector, mode="vector", top_k=pool_k, filters=filters
+            )
+            norm_bm25 = self._normalize_scores(bm25_hits)
+            norm_vec = self._normalize_scores(vec_hits)
+
+            by_id: dict[str, RetrievedChunk] = {}
+            for chunk in bm25_hits:
+                by_id[chunk.chunk_id] = chunk
+            for chunk in vec_hits:
+                by_id.setdefault(chunk.chunk_id, chunk)
+
+            fused: list[RetrievedChunk] = []
+            for cid, chunk in by_id.items():
+                score = w_vec * norm_vec.get(cid, 0.0) + w_bm25 * norm_bm25.get(cid, 0.0)
+                fused.append(replace(chunk, score=round(score, 6), source_mode="hybrid"))
+            fused.sort(key=lambda c: (-c.score, c.chunk_id))
+            return fused[:top_k]
+
+        if strategy == "bm25_candidates_vector_rescore":
+            pool_k = max(candidate_k, top_k)
+            candidates = self.search(
+                query_text, None, mode="lexical", top_k=pool_k, filters=filters
+            )
+            if not candidates:
+                return []
+            records = self.client.retrieve(
+                collection_name=self.collection_name,
+                ids=[c.chunk_id for c in candidates],
+                with_vectors=["dense"],
+                with_payload=False,
+            )
+            vec_by_id: dict[str, list[float]] = {}
+            for rec in records:
+                raw_vec = rec.vector
+                if isinstance(raw_vec, dict) and "dense" in raw_vec:
+                    vec_by_id[str(rec.id)] = [float(x) for x in raw_vec["dense"]]
+                elif isinstance(raw_vec, list):
+                    vec_by_id[str(rec.id)] = [float(x) for x in raw_vec]
+
+            rescored: list[tuple[float, int, RetrievedChunk]] = []
+            for bm25_rank, cand in enumerate(candidates):
+                doc_vec = vec_by_id.get(cand.chunk_id)
+                dense_score = (
+                    self._dense_similarity(query_vector, doc_vec)
+                    if doc_vec is not None
+                    else float("-inf")
+                )
+                rescored.append(
+                    (
+                        dense_score,
+                        -bm25_rank,
+                        replace(cand, score=round(dense_score, 6), source_mode="hybrid"),
+                    )
+                )
+            rescored.sort(key=lambda item: (item[0], item[1]), reverse=True)
+            return [item[2] for item in rescored[:top_k]]

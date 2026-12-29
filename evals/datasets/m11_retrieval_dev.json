@@ -1,0 +1,156 @@
+{
+  "dataset_name": "m11_retrieval_dev",
+  "version": "1.0.0",
+  "split": "dev",
+  "description": "Development retrieval dataset split across exact-identifier and natural-language architecture queries (disjoint from m10_frozen_benchmark.json).",
+  "cases": [
+    {
+      "id": "DEV-SYM-001",
+      "category": "exact_identifier",
+      "query": "validate_clone_url",
+      "expected_files": ["src/difflore/rag/git_workspace.py"],
+      "expected_symbols": ["validate_clone_url"]
+    },
+    {
+      "id": "DEV-SYM-002",
+      "category": "exact_identifier",
+      "query": "create_app",
+      "expected_files": ["src/difflore/api/main.py"],
+      "expected_symbols": ["create_app"]
+    },
+    {
+      "id": "DEV-SYM-003",
+      "category": "exact_identifier",
+      "query": "normalize_error_log",
+      "expected_files": ["src/difflore/fix/log_normalizer.py"],
+      "expected_symbols": ["normalize_error_log"]
+    },
+    {
+      "id": "DEV-SYM-004",
+      "category": "exact_identifier",
+      "query": "validate_unified_diff",
+      "expected_files": ["src/difflore/fix/patcher.py"],
+      "expected_symbols": ["validate_unified_diff"]
+    },
+    {
+      "id": "DEV-SYM-005",
+      "category": "exact_identifier",
+      "query": "validate_docs_diff",
+      "expected_files": ["src/difflore/docs/validator.py"],
+      "expected_symbols": ["validate_docs_diff"]
+    },
+    {
+      "id": "DEV-SYM-006",
+      "category": "exact_identifier",
+      "query": "discover_repository_docs",
+      "expected_files": ["src/difflore/docs/discovery.py"],
+      "expected_symbols": ["discover_repository_docs"]
+    },
+    {
+      "id": "DEV-SYM-007",
+      "category": "exact_identifier",
+      "query": "authorize_mcp_tool_call",
+      "expected_files": ["src/difflore/mcp/auth.py"],
+      "expected_symbols": ["authorize_mcp_tool_call"]
+    },
+    {
+      "id": "DEV-SYM-008",
+      "category": "exact_identifier",
+      "query": "LocalArtifactStorage",
+      "expected_files": ["src/difflore/storage/local.py"],
+      "expected_symbols": ["LocalArtifactStorage"]
+    },
+    {
+      "id": "DEV-SYM-009",
+      "category": "exact_identifier",
+      "query": "should_ignore_path",
+      "expected_files": ["src/difflore/rag/filters.py"],
+      "expected_symbols": ["should_ignore_path"]
+    },
+    {
+      "id": "DEV-SYM-010",
+      "category": "exact_identifier",
+      "query": "estimate_tokens",
+      "expected_files": ["src/difflore/agent/llm.py"],
+      "expected_symbols": ["estimate_tokens"]
+    },
+    {
+      "id": "DEV-ARCH-001",
+      "category": "natural_language_architecture",
+      "query": "How does Difflore coordinate PostgreSQL job persistence with Redis RQ background workers?",
+      "expected_files": ["src/difflore/worker/queue.py", "src/difflore/worker/tasks.py"],
+      "expected_symbols": ["JobQueueService", "execute_job"]
+    },
+    {
+      "id": "DEV-ARCH-002",
+      "category": "natural_language_architecture",
+      "query": "How are repository files filtered, chunked with Tree-sitter, and stored as CodeChunk rows?",
+      "expected_files": [
+        "src/difflore/rag/filters.py",
+        "src/difflore/rag/chunker.py",
+        "src/difflore/rag/indexer.py"
+      ],
+      "expected_symbols": ["should_ignore_path", "chunk_file", "RepositoryIndexer"]
+    },
+    {
+      "id": "DEV-ARCH-003",
+      "category": "natural_language_architecture",
+      "query": "How does Difflore authenticate MCP principals and enforce tool call authorization scopes?",
+      "expected_files": ["src/difflore/mcp/auth.py", "src/difflore/mcp/server.py"],
+      "expected_symbols": ["McpAuthenticator", "authorize_mcp_tool_call", "DiffloreMcpServer"]
+    },
+    {
+      "id": "DEV-ARCH-004",
+      "category": "natural_language_architecture",
+      "query": "How does the read-only agent orchestrator wrap untrusted observations and prevent prompt injection?",
+      "expected_files": ["src/difflore/agent/orchestrator.py"],
+      "expected_symbols": ["wrap_untrusted_data", "ReadOnlyAgentOrchestrator"]
+    },
+    {
+      "id": "DEV-ARCH-005",
+      "category": "natural_language_architecture",
+      "query": "How are stack traces parsed and normalized before bug diagnosis and classification?",
+      "expected_files": ["src/difflore/fix/log_normalizer.py", "src/difflore/fix/service.py"],
+      "expected_symbols": ["normalize_error_log", "FixService"]
+    },
+    {
+      "id": "DEV-ARCH-006",
+      "category": "natural_language_architecture",
+      "query": "How does Difflore validate proposed unified diffs to block unsafe file paths?",
+      "expected_files": ["src/difflore/fix/patcher.py"],
+      "expected_symbols": ["validate_unified_diff", "_validate_target_path"]
+    },
+    {
+      "id": "DEV-ARCH-007",
+      "category": "natural_language_architecture",
+      "query": "How does the documentation service discover API routes and validate grounded markdown diffs?",
+      "expected_files": [
+        "src/difflore/docs/discovery.py",
+        "src/difflore/docs/validator.py",
+        "src/difflore/docs/service.py"
+      ],
+      "expected_symbols": ["discover_repository_docs", "validate_docs_diff", "DocsService"]
+    },
+    {
+      "id": "DEV-ARCH-008",
+      "category": "natural_language_architecture",
+      "query": "How does Redis embedding caching prevent query and document cache key collisions?",
+      "expected_files": ["src/difflore/rag/embeddings.py"],
+      "expected_symbols": ["CachedEmbeddingAdapter"]
+    },
+    {
+      "id": "DEV-ARCH-009",
+      "category": "natural_language_architecture",
+      "query": "How does Difflore store conversation memory and token budgets for /ask sessions?",
+      "expected_files": ["src/difflore/agent/memory.py", "src/difflore/agent/ask_service.py"],
+      "expected_symbols": ["ConversationMemoryStore", "AskService"]
+    },
+    {
+      "id": "DEV-ARCH-010",
+      "category": "natural_language_architecture",
+      "query": "How does Difflore expose read-only MCP workspace resources for repository summaries and symbols?",
+      "expected_files": ["src/difflore/mcp/resources.py"],
+      "expected_symbols": ["list_workspace_resources", "read_mcp_resource"]
+    }
+  ]
+}
