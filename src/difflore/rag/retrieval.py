@@ -248,7 +248,7 @@ class RetrievalService:
             texts = [
                 f"{c.symbol_name} ({c.symbol_type}) in {c.file_path}\n{c.content}" for c in batch
             ]
-            vectors = self.embedder.embed_texts(texts)
+            vectors = self.embedder.embed_documents(texts)
             total_upserted += self.store.upsert_chunks(
                 batch,
                 vectors,

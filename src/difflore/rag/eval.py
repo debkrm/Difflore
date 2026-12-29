@@ -144,7 +144,7 @@ def evaluate_retrieval_modes(
     )
     chunks = build_repo_chunks_for_eval(repo_root)
     texts = [f"{c.symbol_name} ({c.symbol_type}) in {c.file_path}\n{c.content}" for c in chunks]
-    vectors = resolved_embedder.embed_texts(texts)
+    vectors = resolved_embedder.embed_documents(texts)
     store.upsert_chunks(chunks, vectors, repo_full_name="debkrm/Difflore", branch_names={})
 
     service = RetrievalService(store=store, embedder=resolved_embedder)

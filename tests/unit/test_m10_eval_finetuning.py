@@ -7,9 +7,10 @@ from pathlib import Path
 
 import pytest
 
-from difflore.eval.benchmark import run_m10_benchmark_suite
+from difflore.eval.benchmark import run_m10_benchmark_suite, run_m10_retrieval_comparison
 from difflore.eval.corpus import RepoCorpusSource, build_safe_training_corpus
 from difflore.eval.registry import ModelRegistry, ModelVersionRecord
+from difflore.rag.embeddings import EmbeddingAdapter, HashEmbeddingAdapter
 
 
 @pytest.mark.unit
@@ -124,6 +125,7 @@ def test_m10_retrieval_comparison_runs_on_frozen_cases() -> None:
     suite = run_m10_benchmark_suite(
         Path("."),
         Path("evals/datasets/m10_frozen_benchmark.json"),
+        embedder=HashEmbeddingAdapter(dimension=64),
     )
     assert suite["missing_files"] == []
     assert suite["total_cases"] == 12
@@ -135,6 +137,28 @@ def test_m10_retrieval_comparison_runs_on_frozen_cases() -> None:
         ret["reranking"]["rerank_on"]["recall_at_k"]
         >= ret["reranking"]["rerank_off"]["recall_at_k"]
     )
+    assert ret["collection"]["name"].startswith("m10_eval_")
+    assert len(ret["collection"]["fingerprint"]) == 16
+    assert ret["collection"]["metadata"]["model_name"] == "difflore-hash-v1"
+
+    diag = ret["diagnostics"]
+    assert len(diag["per_query"]) == ret["cases"]
+    for item in diag["per_query"]:
+        assert {
+            "bm25_rank",
+            "vector_rank",
+            "rrf_rank",
+            "candidate_recall_at_16",
+            "final_recall_at_8_rerank_off",
+            "final_recall_at_8_rerank_on",
+        }.issubset(item.keys())
+
+    lat = ret["latency"]
+    for stage in ("retrieval", "reranking", "end_to_end_rerank_off", "end_to_end_rerank_on"):
+        assert {"mean_ms", "p50_ms", "p95_ms"} == set(lat[stage].keys())
+    assert lat["candidate_count"] == 16
+    assert lat["warmup_queries"] == 1
+    assert "platform" in lat["hardware"]
 
     prompts = suite["prompt_comparison"]
     assert (
@@ -143,3 +167,41 @@ def test_m10_retrieval_comparison_runs_on_frozen_cases() -> None:
     )
     assert prompts["structured_citation_prompt"]["final_answer_rate"] == 1.0
     assert suite["tool_use_trace"]["pass_rate"] == 1.0
+
+
+@pytest.mark.unit
+def test_m10_retrieval_comparison_uses_injected_embedder() -> None:
+    class _CustomInjectedEmbedder(EmbeddingAdapter):
+        model_name = "custom-injected-v1"
+        dimension = 16
+        query_prefix = "q: "
+        document_prefix = "d: "
+
+        def __init__(self) -> None:
+            self.doc_calls = 0
+            self.query_calls = 0
+            self._inner = HashEmbeddingAdapter(dimension=16)
+
+        def embed_texts(self, texts: list[str]) -> list[list[float]]:
+            return self._inner.embed_texts(texts)
+
+        def embed_documents(self, texts: list[str]) -> list[list[float]]:
+            self.doc_calls += 1
+            return super().embed_documents(texts)
+
+        def embed_query(self, text: str) -> list[float]:
+            self.query_calls += 1
+            return super().embed_query(text)
+
+    custom = _CustomInjectedEmbedder()
+    res = run_m10_retrieval_comparison(
+        Path("."),
+        Path("evals/datasets/m10_frozen_benchmark.json"),
+        embedder=custom,
+        warmup_queries=0,
+    )
+    assert custom.doc_calls == 1
+    assert custom.query_calls > 0
+    assert res["embedder"]["model_name"] == "custom-injected-v1"
+    assert res["embedder"]["prefix_config"] == {"query_prefix": "q: ", "document_prefix": "d: "}
+    assert res["collection"]["metadata"]["dimension"] == 16
