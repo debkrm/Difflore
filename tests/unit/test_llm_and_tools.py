@@ -15,6 +15,8 @@ from pydantic import BaseModel
 from difflore.agent.llm import (
     AnthropicLLMAdapter,
     DeterministicLLMAdapter,
+    GeminiLLMAdapter,
+    GroqLLMAdapter,
     LLMMessage,
     OllamaLLMAdapter,
     OpenAILLMAdapter,
@@ -88,7 +90,82 @@ def test_llm_adapters_with_mock_transports() -> None:
         api_key="ant-test",
         client=httpx.Client(transport=httpx.MockTransport(anthropic_handler)),
     )
-    assert anthropic.generate([LLMMessage(role="user", content="hi")]).content == "anthropic reply"
+    assert (
+        anthropic.generate([LLMMessage(role="user", content="hi")], json_mode=True).content
+        == "anthropic reply"
+    )
+    assert (
+        DeterministicLLMAdapter()
+        .generate([LLMMessage(role="user", content="hi")], json_mode=True)
+        .provider
+        == "deterministic"
+    )
+
+    def groq_handler(request: httpx.Request) -> httpx.Response:
+        assert request.headers["Authorization"] == "Bearer gsk-test"
+        body = json.loads(request.content.decode("utf-8"))
+        assert body["model"] == "openai/gpt-oss-120b"
+        assert body["response_format"] == {"type": "json_object"}
+        return httpx.Response(
+            200,
+            json={
+                "model": "openai/gpt-oss-120b",
+                "choices": [{"message": {"content": '{"ok": true}'}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 11, "completion_tokens": 6},
+            },
+        )
+
+    groq = GroqLLMAdapter(
+        api_key="gsk-test",
+        client=httpx.Client(transport=httpx.MockTransport(groq_handler)),
+    )
+    groq_res = groq.generate([LLMMessage(role="user", content="hi")], json_mode=True)
+    assert groq_res.provider == "groq"
+    assert groq_res.content == '{"ok": true}'
+    assert groq_res.total_tokens == 17
+
+    def gemini_handler(request: httpx.Request) -> httpx.Response:
+        assert request.headers["x-goog-api-key"] == "AIza-test-key"
+        assert "key=" not in str(request.url)
+        assert request.url.path.endswith("/models/gemini-3.5-flash-lite:generateContent")
+        body = json.loads(request.content.decode("utf-8"))
+        assert body["system_instruction"]["parts"][0]["text"] == "sys prompt"
+        assert body["contents"][0]["role"] == "user"
+        assert body["generationConfig"]["responseMimeType"] == "application/json"
+        return httpx.Response(
+            200,
+            json={
+                "modelVersion": "gemini-2.5-flash-001",
+                "candidates": [
+                    {
+                        "content": {
+                            "parts": [
+                                {"text": "internal thought", "thought": True},
+                                {"text": '{"answer": "gemini reply"}'},
+                            ]
+                        },
+                        "finishReason": "STOP",
+                    }
+                ],
+                "usageMetadata": {"promptTokenCount": 14, "candidatesTokenCount": 7},
+            },
+        )
+
+    gemini = GeminiLLMAdapter(
+        api_key="AIza-test-key",
+        client=httpx.Client(transport=httpx.MockTransport(gemini_handler)),
+    )
+    gemini_res = gemini.generate(
+        [
+            LLMMessage(role="system", content="sys prompt"),
+            LLMMessage(role="user", content="hi"),
+        ],
+        json_mode=True,
+    )
+    assert gemini_res.provider == "gemini"
+    assert gemini_res.model_version == "gemini-2.5-flash-001"
+    assert gemini_res.content == '{"answer": "gemini reply"}'
+    assert gemini_res.total_tokens == 21
 
 
 def test_create_llm_adapter_validation() -> None:
@@ -109,6 +186,22 @@ def test_create_llm_adapter_validation() -> None:
     with pytest.raises(ValidationError):
         create_llm_adapter(Settings(llm_provider="openai", openai_api_key=None))
 
+    groq_adapter = create_llm_adapter(
+        Settings(llm_provider="groq", groq_api_key="gsk-test", groq_model="openai/gpt-oss-120b")
+    )
+    assert isinstance(groq_adapter, GroqLLMAdapter)
+
+    with pytest.raises(ValidationError):
+        create_llm_adapter(Settings(llm_provider="groq", groq_api_key=None))
+
+    gemini_adapter = create_llm_adapter(
+        Settings(llm_provider="gemini", gemini_api_key="AIza-test", gemini_model="gemini-2.5-flash")
+    )
+    assert isinstance(gemini_adapter, GeminiLLMAdapter)
+
+    with pytest.raises(ValidationError):
+        create_llm_adapter(Settings(llm_provider="gemini", gemini_api_key=None))
+
     with pytest.raises(ValidationError):
         create_llm_adapter(Settings(llm_provider="unknown"))
 
@@ -122,6 +215,7 @@ def test_openai_adapter_includes_http_error_detail() -> None:
     adapter = OpenAILLMAdapter(
         api_key="sk-test",
         client=httpx.Client(transport=httpx.MockTransport(err_handler)),
+        retry_backoff_seconds=0.0,
     )
     with pytest.raises(ServiceUnavailableError, match="rate limit exceeded"):
         adapter.generate([LLMMessage(role="user", content="hi")])

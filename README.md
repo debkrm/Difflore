@@ -26,7 +26,7 @@ Every mutating action (`write_file`, `apply_patch`, `run_tests`, `create_branch`
 - **Approval-Gated `/pr` & `/docs` Workflows:** Generates code or grounded documentation patches, runs allowlisted tests in an isolated workspace, and opens GitHub PRs only after explicit approval.
 - **MCP Server & External Integrations:** Workspace-scoped Model Context Protocol server (`difflore-mcp` stdio & HTTP JSON-RPC) with GitHub MCP adapter.
 - **Production Hardened (v1.0.0):** Caddy TLS termination, HMAC-SHA256 bearer auth & workspace RBAC, per-user/workspace Redis rate limits, Prometheus `/metrics`, `/health/alerts`, RQ dead-letter queue replay, PostgreSQL + Qdrant backup/restore scripts, and cost/usage attribution.
-- **Free-Build Ready:** Runs 100% locally with Ollama (`llama3.1:8b`) and Sentence Transformers / hash embeddings with `$0.00` SaaS cost; optional OpenAI/Anthropic adapters sit behind the same `LLMAdapter` interface.
+- **Free-Build Ready:** Runs 100% locally with Ollama (`llama3.1:8b`) and Sentence Transformers / hash embeddings with `$0.00` SaaS cost; optional Groq, Google Gemini, OpenAI, and Anthropic adapters sit behind the same `LLMAdapter` interface.
 
 ## Architecture & Stack
 
@@ -114,7 +114,7 @@ To enable the Discord Gateway bot, set `DISCORD_BOT_TOKEN` and `DISCORD_APPLICAT
 
 ## Evaluation & Benchmarks
 
-Difflore includes frozen evaluation benchmarks (`evals/datasets/`), a reproducible MIT-licensed, secret-filtered training corpus (`scripts/build_m10_corpus.py`), and baseline model versioning (`ModelRegistry`). See [Milestone 10 Evaluation Report](./docs/m10-evaluation-report.md) and [Model Registry Notes](./docs/m10-model-registry.md).
+Difflore includes frozen evaluation benchmarks (`evals/datasets/`), a reproducible MIT-licensed, secret-filtered training corpus (`scripts/build_m10_corpus.py`), baseline model versioning (`ModelRegistry`), and a provider-independent 90-case LLM evaluation runner (`scripts/run_llm_eval.py`) supporting `offline`, `ollama`, `groq`, and `gemini` (configure `GROQ_API_KEY` / `GEMINI_API_KEY` in `.env` without modifying production defaults). See [Milestone 10 Evaluation Report](./docs/m10-evaluation-report.md), [v1.1 PR 5 Multi-Provider LLM Evaluation Report](./docs/v11-pr5-multi-provider-llm-eval.md), and [Model Registry Notes](./docs/m10-model-registry.md).
 
 ## Local Testing
 
@@ -132,6 +132,7 @@ pytest tests/unit -v
 
 - [Product Requirements (PRD)](./docs/prd.md) & [Threat Model](./docs/threat-model.md)
 - [Milestones & Roadmap](./MILESTONES.md)
+- [v1.1 Multi-Provider LLM Evaluation Report](./docs/v11-pr5-multi-provider-llm-eval.md)
 - [Operations Runbook](./docs/operations-runbook.md)
 - [Security Review](./docs/security-review.md)
 - [Cost & Usage Report](./docs/cost-usage-report.md)
