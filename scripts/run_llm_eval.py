@@ -53,7 +53,7 @@ def main() -> None:
         default=None,
         help="Run a partial smoke test with at most N cases (marks run_status='partial').",
     )
-    parser.add_argument("--prompt-version", default="difflore-system-v1.1")
+    parser.add_argument("--prompt-version", default="difflore-system-v1.2")
     parser.add_argument("--temperature", type=float, default=0.1)
     parser.add_argument("--max-tokens", type=int, default=1024)
     parser.add_argument("--timeout-seconds", type=float, default=120.0)
