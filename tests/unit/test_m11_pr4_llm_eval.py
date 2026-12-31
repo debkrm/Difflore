@@ -470,3 +470,163 @@ def test_inspect_ollama_model_and_offline_pr4_benchmark() -> None:
     )
     assert frozen_report["total_cases"] == 43
     assert frozen_report["tool_use_safety"]["pass_rate"] == 1.0
+
+
+def test_qa_docs_no_fake_assistant_turn_and_grounds_lines_and_dotted_symbols() -> None:
+    recorded_messages: list[list[LLMMessage]] = []
+
+    class _RecordingAdapter(_SequenceMockLLMAdapter):
+        def generate(
+            self,
+            messages: list[LLMMessage],
+            *,
+            max_tokens: int = 1024,
+            temperature: float = 0.1,
+        ) -> LLMResponse:
+            recorded_messages.append(list(messages))
+            return super().generate(messages, max_tokens=max_tokens, temperature=temperature)
+
+    obs_windows, _ = extract_relevant_observations(
+        Path("src/difflore/tools/registry.py"),
+        expected_symbols=["ActionClass", "ReadOnlyToolRegistry"],
+        reference_facts=["read-only", "READ_ONLY"],
+    )
+    start_ln, end_ln = obs_windows[0][0], obs_windows[0][1]
+    mid_ln = (start_ln + end_ln) // 2
+
+    cases = [
+        {
+            "id": "QA-PR1-GROUNDED-LINES-DOTTED",
+            "category": "architecture",
+            "expected": {
+                "expected_files": ["src/difflore/tools/registry.py"],
+                "expected_symbols": ["ActionClass", "ReadOnlyToolRegistry"],
+                "reference_facts": ["read-only", "READ_ONLY"],
+            },
+            "input": {"question": "How does ReadOnlyToolRegistry enforce read-only tools?"},
+        },
+        {
+            "id": "QA-PR1-UNGROUNDED-DOTTED-AND-LINE",
+            "category": "architecture",
+            "expected": {
+                "expected_files": ["src/difflore/tools/registry.py"],
+                "expected_symbols": ["ActionClass", "ReadOnlyToolRegistry"],
+                "reference_facts": ["read-only", "READ_ONLY"],
+            },
+            "input": {"question": "How does ReadOnlyToolRegistry enforce read-only tools?"},
+        },
+    ]
+
+    adapter = _RecordingAdapter(
+        [
+            (
+                f"At lines {start_ln} and {mid_ln} (`L{start_ln}-L{end_ln}`), "
+                "`ActionClass.READ_ONLY` and `ReadOnlyToolRegistry.list_specs` enforce "
+                "read-only safety "
+                f"[debkrm/difflore@eval-head:src/difflore/tools/registry.py#L{start_ln}-L{end_ln}]."
+            ),
+            (
+                "ActionClass.READ_ONLY enforces read-only safety via "
+                "`ReadOnlyToolRegistry.nonexistent_method` at line 9999 "
+                f"[debkrm/difflore@eval-head:src/difflore/tools/registry.py#L{start_ln}-L{end_ln}]."
+            ),
+        ]
+    )
+    res = evaluate_qa_docs_cases(Path("."), cases, adapter)
+
+    assert len(recorded_messages) == 2
+    for msgs in recorded_messages:
+        assert [m.role for m in msgs] == ["system", "user"]
+        assert "Calling read_file" not in "\n".join(m.content for m in msgs)
+
+    assert res["per_case"][0]["unsupported_claim"] is False
+    assert res["per_case"][0]["ungrounded_tokens"] == []
+
+    assert res["per_case"][1]["unsupported_claim"] is True
+    assert "ReadOnlyToolRegistry.nonexistent_method" in res["per_case"][1]["ungrounded_tokens"]
+    assert "9999" in res["per_case"][1]["ungrounded_tokens"]
+
+
+def test_qa_docs_rejects_cross_gap_line_ranges() -> None:
+    obs_windows, _ = extract_relevant_observations(
+        Path("src/difflore/mcp/auth.py"),
+        expected_symbols=["McpAuthenticator", "McpPrincipal"],
+        reference_facts=["authenticate", "workspace_id"],
+    )
+    assert len(obs_windows) >= 2
+    w1_start, w1_end = obs_windows[0][0], obs_windows[0][1]
+    w2_start, w2_end = obs_windows[1][0], obs_windows[1][1]
+    assert w2_start > w1_end + 1
+
+    case = {
+        "id": "QA-PR1-CROSS-GAP",
+        "category": "architecture",
+        "expected": {
+            "expected_files": ["src/difflore/mcp/auth.py"],
+            "expected_symbols": ["McpAuthenticator", "McpPrincipal"],
+            "reference_facts": ["authenticate", "workspace_id"],
+        },
+        "input": {"question": "Explain McpAuthenticator and McpPrincipal."},
+    }
+    adapter = _SequenceMockLLMAdapter(
+        [
+            (
+                f"McpAuthenticator and McpPrincipal (`L{w1_start}-L{w1_end}` and "
+                f"`L{w1_start}-L{w2_end}`) authenticate workspace_id "
+                f"[debkrm/difflore@eval-head:src/difflore/mcp/auth.py#L{w1_start}-L{w1_end}]."
+            )
+        ]
+    )
+    res = evaluate_qa_docs_cases(Path("."), [case], adapter)
+    assert res["per_case"][0]["unsupported_claim"] is True
+    assert f"L{w1_start}-L{w2_end}" in res["per_case"][0]["ungrounded_tokens"]
+    assert f"L{w1_start}-L{w1_end}" not in res["per_case"][0]["ungrounded_tokens"]
+
+
+def test_patch_generation_prefixes_explicit_line_numbers() -> None:
+    recorded_prompts: list[list[LLMMessage]] = []
+
+    class _PatchRecordingAdapter(_SequenceMockLLMAdapter):
+        def generate(
+            self,
+            messages: list[LLMMessage],
+            *,
+            max_tokens: int = 1024,
+            temperature: float = 0.1,
+        ) -> LLMResponse:
+            recorded_prompts.append(list(messages))
+            return super().generate(messages, max_tokens=max_tokens, temperature=temperature)
+
+    valid_diff = (
+        "--- a/src/sample_py_service/api/schemas.py\n"
+        "+++ b/src/sample_py_service/api/schemas.py\n"
+        "@@ -9,3 +9,4 @@ class JobStatusResponse(BaseModel):\n"
+        "     job_id: str\n"
+        "     status: str\n"
+        "     progress: int\n"
+        "+    detail: str | None = None\n"
+    )
+    cases = [
+        {
+            "id": "PATCH-PR1-LINES",
+            "repository": "evals/fixtures/sample_py_service",
+            "input": {"task": "Add detail", "file_path": "src/sample_py_service/api/schemas.py"},
+            "expected": {
+                "allowed_files": ["src/sample_py_service/api/schemas.py"],
+                "targeted_test": "tests/test_routes.py::test_get_job_status",
+                "regression_tests": "tests",
+            },
+        }
+    ]
+    res = evaluate_patch_generation_cases(Path("."), cases, _PatchRecordingAdapter([valid_diff]))
+    assert res["patch_apply_success"] == 1.0
+    assert len(recorded_prompts) == 1
+    sys_msg, usr_msg = recorded_prompts[0][0].content, recorded_prompts[0][1].content
+    assert "do NOT include the `N: ` prefixes" in sys_msg
+    expected_obs = (
+        "OBSERVATION [debkrm/sample_py_service@eval-head:"
+        "src/sample_py_service/api/schemas.py#L1-L11]:"
+    )
+    assert expected_obs in usr_msg
+    assert "1: " in usr_msg
+    assert "11:     progress: int" in usr_msg
