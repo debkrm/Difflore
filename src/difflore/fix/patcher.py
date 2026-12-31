@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import hashlib
+import json
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -11,6 +12,7 @@ from pathlib import Path
 from difflore.rag.filters import BINARY_EXTENSIONS, should_ignore_path
 
 _HUNK_HEADER_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+_DIFF_BLOCK_RE = re.compile(r"```(?:diff|patch)?\s*\n(.*?)```", re.DOTALL | re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -21,6 +23,46 @@ class PatchValidationResult:
     errors: list[str] = field(default_factory=list)
     touched_files: list[str] = field(default_factory=list)
     diff_sha256: str = ""
+
+
+def extract_unified_diff(text: str) -> str:
+    """Extract unified diff text from JSON, fenced code block, or raw model output."""
+    cleaned = (text or "").strip()
+    if not cleaned:
+        return ""
+
+    # Preserve already-extracted raw unified diffs (including diffs containing JSON/dict literals).
+    if cleaned.startswith("--- "):
+        return cleaned
+
+    block_match = _DIFF_BLOCK_RE.search(cleaned)
+    if block_match and "--- " in block_match.group(1):
+        return block_match.group(1).strip()
+
+    first_diff = cleaned.find("--- ")
+    first_brace = cleaned.find("{")
+    if first_brace != -1 and (first_diff == -1 or first_brace < first_diff):
+        decoder = json.JSONDecoder()
+        for idx, ch in enumerate(cleaned):
+            if first_diff != -1 and idx > first_diff:
+                break
+            if ch == "{":
+                try:
+                    obj, _ = decoder.raw_decode(cleaned[idx:])
+                    if isinstance(obj, dict):
+                        for key in ("unified_diff", "diff", "patch"):
+                            val = obj.get(key)
+                            if isinstance(val, str) and val.strip():
+                                return extract_unified_diff(val)
+                except json.JSONDecodeError:
+                    continue
+
+    if block_match:
+        return block_match.group(1).strip()
+
+    if first_diff != -1:
+        return cleaned[first_diff:].strip()
+    return cleaned
 
 
 def _clean_diff_path(raw: str) -> str:

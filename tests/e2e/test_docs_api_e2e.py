@@ -118,7 +118,7 @@ def test_docs_propose_approve_and_discord_e2e(
     pr_code_diff = (
         "--- a/src/sample_py_service/api/routes.py\n"
         "+++ b/src/sample_py_service/api/routes.py\n"
-        "@@ -1,4 +1,4 @@\n"
+        "@@ -10,4 +10,4 @@\n"
         ' @router.get("/jobs")\n'
         " def list_jobs() -> list[JobStatusResponse]:\n"
         '     """List recent jobs."""\n'

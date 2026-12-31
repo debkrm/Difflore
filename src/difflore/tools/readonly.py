@@ -16,7 +16,7 @@ from difflore.core.errors import ServiceUnavailableError, ValidationError
 from difflore.db.models import Branch, CodeChunk, IndexedFile
 from difflore.rag.filters import BINARY_EXTENSIONS, should_ignore_path
 from difflore.rag.qdrant_store import RetrievalFilters
-from difflore.rag.retrieval import ChunkCitation
+from difflore.rag.retrieval import ChunkCitation, format_numbered_lines
 from difflore.tools.base import (
     ToolExecutionContext,
     ToolResult,
@@ -84,8 +84,18 @@ def run_search_code(args: SearchCodeInput, ctx: ToolExecutionContext) -> ToolRes
             metadata={"mode": args.mode, "count": 0},
         )
 
+    cited_keys = {(c.file_path, c.start_line, c.end_line) for c in res.assembled.citations}
+    displayed_items = (
+        [
+            item
+            for item in res.results
+            if (item.file_path, item.start_line, item.end_line) in cited_keys
+        ]
+        if cited_keys
+        else res.results
+    )
     lines: list[str] = []
-    for item in res.results:
+    for item in displayed_items:
         cite = format_citation(
             repo_full_name=item.repo_full_name or ctx.repo_full_name,
             commit_sha=item.commit_sha or ctx.commit_sha,
@@ -93,8 +103,11 @@ def run_search_code(args: SearchCodeInput, ctx: ToolExecutionContext) -> ToolRes
             start_line=item.start_line,
             end_line=item.end_line,
         )
+        numbered_body, _ = format_numbered_lines(
+            redact_secrets(item.content), start_line=item.start_line
+        )
         lines.append(f"### {cite} ({item.symbol_name}, {item.symbol_type}, score={item.score:.4f})")
-        lines.append(redact_secrets(item.content))
+        lines.append(numbered_body)
         lines.append("")
 
     return ToolResult(
@@ -102,7 +115,7 @@ def run_search_code(args: SearchCodeInput, ctx: ToolExecutionContext) -> ToolRes
         ok=True,
         output="\n".join(lines).strip(),
         citations=list(res.assembled.citations),
-        metadata={"mode": args.mode, "count": len(res.results), "cached": res.cached},
+        metadata={"mode": args.mode, "count": len(displayed_items), "cached": res.cached},
     )
 
 

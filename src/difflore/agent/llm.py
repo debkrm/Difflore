@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 import re
 import time
@@ -657,6 +658,44 @@ class DeterministicLLMAdapter:
             "Confidence: medium (grounded in retrieved repository chunks)."
         )
         return json.dumps({"thought": "Synthesizing grounded answer.", "final_answer": answer})
+
+
+def supports_json_mode(adapter: object) -> bool:
+    """Return True if an LLMAdapter's `generate` accepts `json_mode`."""
+    generate_fn = getattr(adapter, "generate", None)
+    if generate_fn is None:
+        return False
+    try:
+        sig = inspect.signature(generate_fn)
+    except (TypeError, ValueError):
+        return False
+    return "json_mode" in sig.parameters or any(
+        p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+    )
+
+
+def extract_json_dict(text: str) -> dict[str, Any] | None:
+    """Extract the first valid JSON object from text, safely handling nested braces."""
+    cleaned = (text or "").strip()
+    if not cleaned:
+        return None
+    if cleaned.startswith("{") and cleaned.endswith("}"):
+        try:
+            parsed = json.loads(cleaned)
+            if isinstance(parsed, dict):
+                return parsed
+        except json.JSONDecodeError:
+            pass
+    decoder = json.JSONDecoder()
+    for idx, ch in enumerate(cleaned):
+        if ch == "{":
+            try:
+                parsed, _ = decoder.raw_decode(cleaned[idx:])
+                if isinstance(parsed, dict):
+                    return parsed
+            except json.JSONDecodeError:
+                continue
+    return None
 
 
 def create_llm_adapter(settings: Settings | None = None) -> LLMAdapter:

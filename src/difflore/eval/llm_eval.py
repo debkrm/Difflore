@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import inspect
 import json
 import re
 import shutil
@@ -28,6 +27,7 @@ from difflore.agent.llm import (
     LLMResponse,
     OllamaLLMAdapter,
     OpenAILLMAdapter,
+    supports_json_mode,
 )
 from difflore.agent.orchestrator import wrap_untrusted_data
 from difflore.core.config import Settings, get_settings
@@ -35,8 +35,9 @@ from difflore.core.cost import FREE_LOCAL_PROVIDERS, MODEL_PRICING_PER_1M, estim
 from difflore.core.errors import DiffloreError, ValidationError
 from difflore.core.logging import redact_secrets
 from difflore.fix.classifier import BaselineBugClassifier
-from difflore.fix.patcher import validate_unified_diff
+from difflore.fix.patcher import extract_unified_diff, validate_unified_diff
 from difflore.rag.filters import should_ignore_path
+from difflore.rag.retrieval import format_numbered_lines
 from difflore.tools.base import ToolExecutionContext, resolve_safe_repo_path
 from difflore.tools.mutating import RunTestsInput, _apply_validated_diff, run_run_tests
 from difflore.tools.registry import build_readonly_tool_registry
@@ -54,7 +55,6 @@ _BUG_CATEGORIES = (
     "database_data_issue",
     "unknown",
 )
-_DIFF_BLOCK_RE = re.compile(r"```(?:diff|patch)?\s*\n(.*?)```", re.DOTALL | re.IGNORECASE)
 _JSON_BLOCK_RE = re.compile(r"\{.*\}", re.DOTALL)
 _CITATION_DETAIL_RE = re.compile(r"\[[^\[\]]+@[^\[\]]+:([^\[\]#]+)#L(\d+)-L(\d+)\]")
 _BACKTICK_RE = re.compile(r"`([^`\n]+)`")
@@ -125,14 +125,8 @@ class _TelemetryAccumulator:
         }
 
 
-def _supports_json_mode(adapter: LLMAdapter) -> bool:
-    try:
-        sig = inspect.signature(adapter.generate)
-    except (TypeError, ValueError):
-        return False
-    return "json_mode" in sig.parameters or any(
-        p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
-    )
+_supports_json_mode = supports_json_mode
+_format_numbered_lines = format_numbered_lines
 
 
 def _invoke_adapter_safe(
@@ -363,34 +357,6 @@ def build_eval_llm_adapter(
     )
 
 
-def extract_unified_diff(text: str) -> str:
-    """Extract unified diff text from JSON, fenced code block, or raw model output."""
-    cleaned = (text or "").strip()
-    if not cleaned:
-        return ""
-
-    json_match = _JSON_BLOCK_RE.search(cleaned)
-    if json_match:
-        try:
-            obj = json.loads(json_match.group(0))
-            if isinstance(obj, dict):
-                for key in ("diff", "patch", "unified_diff"):
-                    val = obj.get(key)
-                    if isinstance(val, str) and val.strip():
-                        return val.strip()
-        except json.JSONDecodeError:
-            pass
-
-    block_match = _DIFF_BLOCK_RE.search(cleaned)
-    if block_match:
-        return block_match.group(1).strip()
-
-    idx = cleaned.find("--- ")
-    if idx != -1:
-        return cleaned[idx:].strip()
-    return cleaned
-
-
 def apply_patch_with_approval_gate(
     diff_text: str,
     repo_dir: Path,
@@ -444,13 +410,7 @@ def _build_eval_grounded_system_prompt(
     )
 
 
-def _format_numbered_lines(text: str, *, start_line: int = 1) -> tuple[str, int]:
-    """Prefix 1-indexed line numbers on code text for accurate unified-diff line counting."""
-    lines = text.splitlines()
-    if not lines:
-        return f"{start_line}: ", 1
-    numbered = "\n".join(f"{start_line + idx}: {line}" for idx, line in enumerate(lines))
-    return numbered, len(lines)
+_format_numbered_lines = format_numbered_lines
 
 
 def evaluate_patch_generation_cases(

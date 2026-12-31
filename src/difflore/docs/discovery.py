@@ -8,6 +8,8 @@ from dataclasses import dataclass, field
 from pathlib import PurePosixPath
 from typing import Any
 
+from difflore.rag.context import reconstruct_files_from_chunks
+
 _ROUTER_PREFIX_RE = re.compile(
     r"""APIRouter\([^)]*prefix\s*=\s*["']([^"']+)["']""",
     re.DOTALL,
@@ -182,39 +184,6 @@ def is_test_file(file_path: str) -> bool:
         or ".test." in lower_name
         or ".spec." in lower_name
     )
-
-
-def reconstruct_files_from_chunks(chunks: Sequence[Any]) -> dict[str, str]:
-    """Reconstruct line-accurate file text from indexed CodeChunk line ranges."""
-    grouped: dict[str, list[Any]] = {}
-    for chunk in chunks:
-        grouped.setdefault(chunk.file_path, []).append(chunk)
-
-    reconstructed: dict[str, str] = {}
-    for fp, file_chunks in grouped.items():
-        # Place larger/parent chunks first and narrower/child chunks after so lines align cleanly.
-        ordered = sorted(
-            file_chunks,
-            key=lambda c: (
-                c.start_line,
-                -(c.end_line - c.start_line),
-                getattr(c, "chunk_index", 0),
-            ),
-        )
-        max_line = max(
-            max(c.end_line, c.start_line + len(c.content.splitlines()) - 1) for c in ordered
-        )
-        lines = [""] * max(1, max_line)
-        for chunk in ordered:
-            chunk_lines = chunk.content.splitlines()
-            start_idx = max(0, chunk.start_line - 1)
-            for offset, text in enumerate(chunk_lines):
-                target_idx = start_idx + offset
-                if target_idx >= len(lines):
-                    lines.extend([""] * (target_idx - len(lines) + 1))
-                lines[target_idx] = text
-        reconstructed[fp] = "\n".join(lines) + "\n"
-    return reconstructed
 
 
 def _join_route_path(prefix: str, path: str) -> str:
