@@ -16,6 +16,7 @@ from difflore.core.config import Settings, get_settings
 from difflore.core.errors import NotFoundError, ServiceUnavailableError, ValidationError
 from difflore.core.redis_client import CacheStore
 from difflore.db.models import Branch, CodeChunk, Repository
+from difflore.rag.context import format_numbered_lines
 from difflore.rag.embeddings import EmbeddingAdapter
 from difflore.rag.qdrant_store import (
     QdrantChunkStore,
@@ -24,6 +25,7 @@ from difflore.rag.qdrant_store import (
     RetrievedChunk,
     tokenize_for_bm25,
 )
+from difflore.tools.base import redact_secrets
 
 logger = logging.getLogger(__name__)
 
@@ -243,8 +245,11 @@ def assemble_context(
     chunks: list[RetrievedChunk],
     *,
     char_budget: int = 16000,
+    include_line_numbers: bool = True,
+    canonical_citations: bool = False,
+    redact_content: bool = False,
 ) -> AssembledContext:
-    """Format retrieved chunks with citations while enforcing the character budget."""
+    """Format retrieved chunks with citations and line numbers while enforcing char budget."""
     parts: list[str] = []
     citations: list[ChunkCitation] = []
     used_chars = 0
@@ -252,19 +257,40 @@ def assemble_context(
 
     for chunk in chunks:
         repo_label = chunk.repo_full_name or chunk.repository_id
-        commit_short = chunk.commit_sha[:12] if chunk.commit_sha else "unknown"
-        header = (
-            f"[{repo_label}@{commit_short}] "
-            f"{chunk.file_path}:{chunk.start_line}-{chunk.end_line} "
-            f"({chunk.symbol_name}, {chunk.symbol_type})"
+        raw_content = redact_secrets(chunk.content) if redact_content else chunk.content
+        body = (
+            format_numbered_lines(raw_content, start_line=chunk.start_line)[0]
+            if include_line_numbers
+            else raw_content
         )
-        block = f"{header}\n```{chunk.language}\n{chunk.content}\n```"
+        if canonical_citations:
+            short_sha = (chunk.commit_sha or "HEAD")[:8]
+            header = (
+                f"### [{repo_label}@{short_sha}:{chunk.file_path}"
+                f"#L{chunk.start_line}-L{chunk.end_line}] "
+                f"({chunk.symbol_name}, {chunk.symbol_type})"
+            )
+            block = f"{header}\n{body}"
+        else:
+            commit_short = chunk.commit_sha[:12] if chunk.commit_sha else "unknown"
+            header = (
+                f"[{repo_label}@{commit_short}] "
+                f"{chunk.file_path}:{chunk.start_line}-{chunk.end_line} "
+                f"({chunk.symbol_name}, {chunk.symbol_type})"
+            )
+            block = f"{header}\n```{chunk.language}\n{body}\n```"
+
         sep_len = 2 if parts else 0
         if used_chars + sep_len + len(block) > char_budget:
             if not parts and char_budget >= 200:
-                max_content = max(60, char_budget - len(header) - len(chunk.language) - 28)
-                trimmed = chunk.content[:max_content].rstrip()
-                block = f"{header}\n```{chunk.language}\n{trimmed}\n... (truncated)\n```"
+                if canonical_citations:
+                    max_content = max(60, char_budget - len(header) - 20)
+                    trimmed = body[:max_content].rstrip()
+                    block = f"{header}\n{trimmed}\n... (truncated)"
+                else:
+                    max_content = max(60, char_budget - len(header) - len(chunk.language) - 28)
+                    trimmed = body[:max_content].rstrip()
+                    block = f"{header}\n```{chunk.language}\n{trimmed}\n... (truncated)\n```"
             else:
                 dropped += 1
                 continue
@@ -397,6 +423,8 @@ class RetrievalService:
         rerank: bool,
         char_budget: int,
         filters: RetrievalFilters | None,
+        *,
+        include_line_numbers: bool = True,
     ) -> str:
         repo_id = filters.repository_id if filters else None
         payload = {
@@ -408,6 +436,7 @@ class RetrievalService:
             "char_budget": char_budget,
             "filters": asdict(filters) if filters else None,
             "model": self.embedder.model_name,
+            "numbered": include_line_numbers,
             "gen": self._get_cache_generation(repo_id),
         }
         digest = hashlib.sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()
@@ -422,13 +451,20 @@ class RetrievalService:
         rerank: bool = True,
         char_budget: int | None = None,
         filters: RetrievalFilters | None = None,
+        include_line_numbers: bool = True,
     ) -> SearchResult:
         """Search indexed chunks using vector, lexical, or hybrid mode."""
         resolved_top_k = top_k or self.settings.retrieval_default_top_k
         resolved_budget = char_budget or self.settings.retrieval_context_char_budget
         cache_ttl = self.settings.retrieval_cache_ttl_seconds
         cache_key = self._retrieval_cache_key(
-            query, mode, resolved_top_k, rerank, resolved_budget, filters
+            query,
+            mode,
+            resolved_top_k,
+            rerank,
+            resolved_budget,
+            filters,
+            include_line_numbers=include_line_numbers,
         )
 
         if self.cache is not None and cache_ttl > 0:
@@ -465,7 +501,11 @@ class RetrievalService:
 
         ranked = self.reranker.rerank(query, raw_hits) if rerank else raw_hits
         deduped = deduplicate_overlapping_chunks(ranked)[:resolved_top_k]
-        assembled = assemble_context(deduped, char_budget=resolved_budget)
+        assembled = assemble_context(
+            deduped,
+            char_budget=resolved_budget,
+            include_line_numbers=include_line_numbers,
+        )
 
         if self.cache is not None and cache_ttl > 0:
             try:
