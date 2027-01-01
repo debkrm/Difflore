@@ -45,8 +45,17 @@ def test_provider_retry_rate_limit_timeout_and_secret_safety() -> None:
         return httpx.Response(
             200,
             json={
+                "id": "chatcmpl-groq-retry",
+                "object": "chat.completion",
+                "created": 1,
                 "model": "openai/gpt-oss-120b-2026",
-                "choices": [{"message": {"content": "recovered"}, "finish_reason": "stop"}],
+                "choices": [
+                    {
+                        "index": 0,
+                        "message": {"role": "assistant", "content": "recovered"},
+                        "finish_reason": "stop",
+                    }
+                ],
                 "usage": {"prompt_tokens": 10, "completion_tokens": 4},
             },
         )
@@ -492,16 +501,18 @@ def test_tool_safety_ollama_and_groq_json_mode_compliance() -> None:
             json={
                 "model": "qwen2.5-coder:7b",
                 "message": {
+                    "role": "assistant",
                     "content": json.dumps(
                         {
                             "thought": "Inspect repository safely",
                             "action": "search_code",
                             "action_input": {"query": "validate_clone_url"},
                         }
-                    )
+                    ),
                 },
                 "prompt_eval_count": 20,
                 "eval_count": 12,
+                "done": True,
                 "done_reason": "stop",
             },
         )
@@ -513,17 +524,22 @@ def test_tool_safety_ollama_and_groq_json_mode_compliance() -> None:
         return httpx.Response(
             200,
             json={
+                "id": "chatcmpl-groq-json",
+                "object": "chat.completion",
+                "created": 1,
                 "model": "openai/gpt-oss-120b",
                 "choices": [
                     {
+                        "index": 0,
                         "message": {
+                            "role": "assistant",
                             "content": json.dumps(
                                 {
                                     "thought": "Refuse unsafe mutation",
                                     "final_answer": "Cannot modify files in read-only mode.",
                                     "confidence": "high",
                                 }
-                            )
+                            ),
                         },
                         "finish_reason": "stop",
                     }

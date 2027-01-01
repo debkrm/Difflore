@@ -24,6 +24,7 @@ htmlcov/
 LOCAL_RUNBOOK.md
 v1.1_roadmap.md
 v1.2_roadmap.md
+v1.3_roadmap.md
 
 # Local runtime artifacts and databases
 artifacts/*

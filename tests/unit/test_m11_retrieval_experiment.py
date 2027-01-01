@@ -256,9 +256,16 @@ def test_sentence_transformers_adapter_forwards_immutable_revision_to_model(
             constructor_calls.append((model_name, kwargs))
             self._inner = HashEmbeddingAdapter(dimension=384)
 
-        def encode(self, texts: list[str], normalize_embeddings: bool = True) -> list[list[float]]:
+        def encode(
+            self,
+            texts: list[str],
+            normalize_embeddings: bool = True,
+            **_kwargs: Any,
+        ) -> Any:
+            import numpy as np
+
             assert normalize_embeddings is True
-            return self._inner.embed_texts(texts)
+            return np.array(self._inner.embed_texts(texts), dtype=float)
 
     fake_mod = types.ModuleType("sentence_transformers")
     fake_mod.SentenceTransformer = _FakeSentenceTransformer  # type: ignore[attr-defined]
@@ -289,8 +296,8 @@ def test_sentence_transformers_adapter_forwards_immutable_revision_to_model(
     inst_emb.embed_query("foo")
 
     assert constructor_calls == [
-        ("BAAI/bge-small-en-v1.5", {"revision": pinned_rev}),
-        ("BAAI/bge-small-en-v1.5", {"revision": pinned_rev}),
+        ("BAAI/bge-small-en-v1.5", {"cache_folder": None, "revision": pinned_rev}),
+        ("BAAI/bge-small-en-v1.5", {"cache_folder": None, "revision": pinned_rev}),
     ]
 
     report = run_pr2_retrieval_experiment(
