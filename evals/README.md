@@ -13,6 +13,9 @@
 | [datasets/m05_bug_logs.json](./datasets/m05_bug_logs.json) | Milestone 5 (`M05`) | 16 labeled failure logs across all 7 bug categories plus `unknown` abstention (tuning/baseline set). |
 | [datasets/m05_bug_logs_holdout.json](./datasets/m05_bug_logs_holdout.json) | Milestone 5 (`M05`) | 8 unseen held-out failure logs across all 7 bug categories plus `unknown` abstention. |
 | [datasets/m10_frozen_benchmark.json](./datasets/m10_frozen_benchmark.json) | Milestone 10 (`M10`) | 12 frozen representative cases across code completion, architecture questions, bug reports, patch generation, docs, and tool-use traces. |
+| [datasets/m11_retrieval_dev.json](./datasets/m11_retrieval_dev.json) | `v1.1` PR 2 | 20 development retrieval cases (`10` `exact_identifier`, `10` `natural_language_architecture`) for tuning retrieval & reranking configurations. |
+| [datasets/m12_retrieval_frozen.json](./datasets/m12_retrieval_frozen.json) | `v1.2` PR 3 | 30 expanded frozen retrieval cases across 5 categories (`architecture`, `exact_symbol_lookup`, `error_message_lookup`, `cross_file_data_flow`, `documentation`), strictly disjoint from `m11_retrieval_dev.json`. |
+| [datasets/m11_benchmark_90.json](./datasets/m11_benchmark_90.json) | `v1.1` PR 4 | 90-case LLM evaluation benchmark (`dev`: 47, `frozen_test`: 43) across 7 categories. |
 | [datasets/m10_bug_logs_extended.json](./datasets/m10_bug_logs_extended.json) | Milestone 10 (`M10`) | 40 repository-split bug logs (`train`: 24, `val`: 8, `test`: 8) for baseline evaluation and downstream transformer fine-tuning. |
 | [datasets/m10_training_corpus/](./datasets/m10_training_corpus/manifest.json) | Milestone 10 (`M10`) | License-filtered, secret-filtered, repository-split JSONL training corpus (`train.jsonl`, `val.jsonl`, `test.jsonl`) for the separate transformer project. |
 
