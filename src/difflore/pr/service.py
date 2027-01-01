@@ -135,6 +135,42 @@ def _build_rollback_guidance(
     ]
 
 
+def validate_proposal_test_command(command: str) -> str:
+    """Validate an optional proposal test command ('none' skips test execution) or allowlist."""
+    cleaned = (command or "").strip()
+    if cleaned.lower() == "none":
+        return "none"
+    validate_test_command(cleaned)
+    return cleaned
+
+
+def build_pr_action_list(
+    *,
+    working_branch: str,
+    base_branch: str,
+    touched_files: list[str],
+    test_command: str,
+    commit_message: str,
+) -> list[str]:
+    """Build transparent approval action-bundle steps for `/pr` and `/docs`."""
+    files_str = ", ".join(touched_files)
+    if test_command.strip().lower() == "none":
+        return [
+            f"create_branch({working_branch})",
+            f"apply_patch({files_str})",
+            f"git_commit({commit_message})",
+            f"open_pull_request({working_branch} -> {base_branch})",
+        ]
+    return [
+        f"create_branch({working_branch})",
+        f"run_tests({test_command}) [before]",
+        f"apply_patch({files_str})",
+        f"run_tests({test_command}) [after]",
+        f"git_commit({commit_message})",
+        f"open_pull_request({working_branch} -> {base_branch})",
+    ]
+
+
 class PrService:
     """Orchestrates approval-gated code changes, test runs, commits, and GitHub PRs."""
 
@@ -157,7 +193,7 @@ class PrService:
 
     def propose_change(self, db: Session, params: PrProposeParams) -> PrProposalResult:
         """Generate and statically validate a change proposal without mutating the repository."""
-        validate_test_command(params.test_command)
+        normalized_test_cmd = validate_proposal_test_command(params.test_command)
         workspace = AskService._resolve_workspace(db, params.workspace_id)
         repo = AskService._resolve_repository(
             db,
@@ -309,15 +345,14 @@ class PrService:
         ).strip()
 
         action_bundle = {
-            "actions": [
-                f"create_branch({working_branch})",
-                f"run_tests({params.test_command}) [before]",
-                f"apply_patch({', '.join(val.touched_files)})",
-                f"run_tests({params.test_command}) [after]",
-                f"git_commit({commit_message})",
-                f"open_pull_request({working_branch} -> {branch.name})",
-            ],
-            "test_command": params.test_command,
+            "actions": build_pr_action_list(
+                working_branch=working_branch,
+                base_branch=branch.name,
+                touched_files=val.touched_files,
+                test_command=normalized_test_cmd,
+                commit_message=commit_message,
+            ),
+            "test_command": normalized_test_cmd,
             "commit_message": commit_message,
             "pr_title": pr_title,
             "pr_body": pr_body,
@@ -488,7 +523,9 @@ class PrService:
         db.commit()
 
         bundle = record.action_bundle_json or {}
-        test_cmd = str(bundle.get("test_command") or "pytest -q")
+        raw_test_cmd = bundle.get("test_command")
+        test_cmd = str(raw_test_cmd if raw_test_cmd is not None else "pytest -q").strip()
+        skip_tests = test_cmd.lower() == "none"
         commit_message = str(
             bundle.get("commit_message") or f"feat: {record.task_description[:64]}"
         )
@@ -538,14 +575,15 @@ class PrService:
                 if not branch_res.ok:
                     raise ValidationError(branch_res.error_message or "create_branch failed")
 
-                # 2. Run baseline tests before changes
-                pre_test = self._registry.execute("run_tests", {"command": test_cmd}, ctx)
-                test_before_passed = pre_test.ok
-                pre_ref = self._storage.write_bytes(
-                    f"pr/{params.request_id}/test_before.txt",
-                    pre_test.output.encode("utf-8"),
-                )
-                artifact_refs.append(pre_ref)
+                # 2. Run baseline tests before changes (unless explicitly disabled via 'none')
+                if not skip_tests:
+                    pre_test = self._registry.execute("run_tests", {"command": test_cmd}, ctx)
+                    test_before_passed = pre_test.ok
+                    pre_ref = self._storage.write_bytes(
+                        f"pr/{params.request_id}/test_before.txt",
+                        pre_test.output.encode("utf-8"),
+                    )
+                    artifact_refs.append(pre_ref)
 
                 # 3. Apply approved patch
                 patch_res = self._registry.execute(
@@ -562,47 +600,49 @@ class PrService:
                 )
                 artifact_refs.append(diff_ref)
 
-                # 5. Run tests after changes
-                post_test = self._registry.execute("run_tests", {"command": test_cmd}, ctx)
-                test_after_passed = post_test.ok
-                post_ref = self._storage.write_bytes(
-                    f"pr/{params.request_id}/test_after.txt",
-                    post_test.output.encode("utf-8"),
-                )
-                artifact_refs.append(post_ref)
+                # 5. Run tests after changes (unless explicitly disabled via 'none')
+                if not skip_tests:
+                    post_test = self._registry.execute("run_tests", {"command": test_cmd}, ctx)
+                    test_after_passed = post_test.ok
+                    post_ref = self._storage.write_bytes(
+                        f"pr/{params.request_id}/test_after.txt",
+                        post_test.output.encode("utf-8"),
+                    )
+                    artifact_refs.append(post_ref)
 
-                if not post_test.ok:
-                    err_msg = (
-                        f"Post-change tests failed ({post_test.error_message or 'non-zero exit'}); "
-                        "aborted before commit/PR. Original branch is untouched."
-                    )
-                    record.status = "failed"
-                    record.executed_at = datetime.now(UTC)
-                    record.result_json = {
-                        "status": "failed",
-                        "test_before_passed": test_before_passed,
-                        "test_after_passed": test_after_passed,
-                        "artifact_refs": artifact_refs,
-                        "rollback_guidance": rollback,
-                        "error_message": err_msg,
-                    }
-                    db.commit()
-                    return PrExecutionResult(
-                        proposal_id=record.id,
-                        approval_id=record.id,
-                        request_id=params.request_id,
-                        workspace_id=record.workspace_id,
-                        repository_id=repo.id,
-                        repository=repo.full_name,
-                        base_branch=record.branch_name,
-                        working_branch=record.working_branch,
-                        status="failed",
-                        test_before_passed=test_before_passed,
-                        test_after_passed=test_after_passed,
-                        artifact_refs=artifact_refs,
-                        rollback_guidance=rollback,
-                        error_message=err_msg,
-                    )
+                    if not post_test.ok:
+                        reason = post_test.error_message or "non-zero exit"
+                        err_msg = (
+                            f"Post-change tests failed ({reason}); "
+                            "aborted before commit/PR. Original branch is untouched."
+                        )
+                        record.status = "failed"
+                        record.executed_at = datetime.now(UTC)
+                        record.result_json = {
+                            "status": "failed",
+                            "test_before_passed": test_before_passed,
+                            "test_after_passed": test_after_passed,
+                            "artifact_refs": artifact_refs,
+                            "rollback_guidance": rollback,
+                            "error_message": err_msg,
+                        }
+                        db.commit()
+                        return PrExecutionResult(
+                            proposal_id=record.id,
+                            approval_id=record.id,
+                            request_id=params.request_id,
+                            workspace_id=record.workspace_id,
+                            repository_id=repo.id,
+                            repository=repo.full_name,
+                            base_branch=record.branch_name,
+                            working_branch=record.working_branch,
+                            status="failed",
+                            test_before_passed=test_before_passed,
+                            test_after_passed=test_after_passed,
+                            artifact_refs=artifact_refs,
+                            rollback_guidance=rollback,
+                            error_message=err_msg,
+                        )
 
                 # 6. Commit on working branch
                 commit_res = self._registry.execute(

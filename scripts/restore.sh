@@ -30,8 +30,26 @@ fi
 SNAP_FILE="${BACKUP_DIR}/qdrant-${QDRANT_COLLECTION}.snapshot"
 if [ -f "${SNAP_FILE}" ]; then
   echo "[restore] Uploading Qdrant snapshot to '${QDRANT_COLLECTION}'..."
-  curl -fsS -X POST "${QDRANT_URL}/collections/${QDRANT_COLLECTION}/snapshots/upload?wait=true" \
-    -F "snapshot=@${SNAP_FILE}"
+  if curl -fsS "${QDRANT_URL}/healthz" >/dev/null 2>&1; then
+    curl -fsS -X POST "${QDRANT_URL}/collections/${QDRANT_COLLECTION}/snapshots/upload?wait=true" \
+      -F "snapshot=@${SNAP_FILE}"
+  elif command -v docker >/dev/null 2>&1 && docker compose ps -q api >/dev/null 2>&1 && [ -n "$(docker compose ps -q api)" ]; then
+    docker compose exec -T -e QDRANT_COLLECTION_NAME="${QDRANT_COLLECTION}" api python -c '
+import os, sys, httpx
+col = os.environ.get("QDRANT_COLLECTION_NAME", "difflore_chunks")
+base = "http://qdrant:6333"
+data = sys.stdin.buffer.read()
+with httpx.Client(timeout=120.0) as client:
+    r = client.post(
+        f"{base}/collections/{col}/snapshots/upload?wait=true",
+        files={"snapshot": (f"qdrant-{col}.snapshot", data, "application/octet-stream")},
+    )
+    r.raise_for_status()
+' < "${SNAP_FILE}"
+  else
+    echo "[restore] ERROR: Qdrant is unreachable at ${QDRANT_URL} and no running Compose api service found" >&2
+    exit 1
+  fi
 fi
 
 echo "[restore] Completed from ${BACKUP_DIR}"

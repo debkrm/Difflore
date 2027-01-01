@@ -31,14 +31,17 @@ from difflore.docs.discovery import (
 )
 from difflore.docs.validator import _CITED_PATH_RE, validate_docs_diff
 from difflore.fix.patcher import extract_unified_diff
-from difflore.pr.service import _build_rollback_guidance
+from difflore.pr.service import (
+    _build_rollback_guidance,
+    build_pr_action_list,
+    validate_proposal_test_command,
+)
 from difflore.pr.workspace import validate_working_branch_name
 from difflore.rag.context import build_numbered_file_views, load_branch_files, wrap_untrusted_data
 from difflore.rag.qdrant_store import RetrievalFilters
 from difflore.rag.retrieval import ChunkCitation, RetrievalService
 from difflore.storage.base import ArtifactStorage
 from difflore.storage.local import LocalArtifactStorage
-from difflore.tools.mutating import validate_test_command
 
 _DIFF_BLOCK_RE = re.compile(r"```diff\s*(.*?)```", re.DOTALL)
 
@@ -258,7 +261,7 @@ class DocsService:
 
     def propose_docs(self, db: Session, params: DocsProposeParams) -> DocsProposalResult:
         """Discover API/code/test/doc state and generate a validated documentation diff."""
-        validate_test_command(params.test_command)
+        normalized_test_cmd = validate_proposal_test_command(params.test_command)
         workspace = AskService._resolve_workspace(db, params.workspace_id)
         repo = AskService._resolve_repository(
             db,
@@ -513,15 +516,14 @@ class DocsService:
         action_bundle = {
             "kind": "docs",
             "target": params.target,
-            "actions": [
-                f"create_branch({working_branch})",
-                f"run_tests({params.test_command}) [before]",
-                f"apply_patch({', '.join(val.touched_files)})",
-                f"run_tests({params.test_command}) [after]",
-                f"git_commit({commit_message})",
-                f"open_pull_request({working_branch} -> {branch.name})",
-            ],
-            "test_command": params.test_command,
+            "actions": build_pr_action_list(
+                working_branch=working_branch,
+                base_branch=branch.name,
+                touched_files=val.touched_files,
+                test_command=normalized_test_cmd,
+                commit_message=commit_message,
+            ),
+            "test_command": normalized_test_cmd,
             "commit_message": commit_message,
             "pr_title": pr_title,
             "pr_body": pr_body,

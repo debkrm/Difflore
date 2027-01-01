@@ -12,11 +12,13 @@ from typing import Any, TextIO
 
 from pydantic import BaseModel
 from pydantic import ValidationError as PydanticValidationError
+from qdrant_client import QdrantClient
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from difflore.core.config import Settings, get_settings
 from difflore.core.errors import AuthorizationError, DiffloreError, ValidationError
+from difflore.core.redis_client import CacheStore, get_redis_client
 from difflore.db.models import ActionApproval, ActionClass, AuditEvent, Repository
 from difflore.db.session import get_session_factory
 from difflore.integrations.github_mcp import (
@@ -44,6 +46,8 @@ from difflore.mcp.schemas import (
 )
 from difflore.pr.github import GitHubClient
 from difflore.pr.workspace import TaskGitWorkspace
+from difflore.rag.embeddings import create_embedding_adapter
+from difflore.rag.qdrant_store import QdrantChunkStore
 from difflore.rag.retrieval import RetrievalService
 from difflore.tools.base import ToolExecutionContext, ToolResult, ToolSpec
 from difflore.tools.mutating_registry import MutatingToolRegistry, build_mutating_tool_registry
@@ -712,9 +716,44 @@ def run_stdio_server(
                 stdout.flush()
         return 0
 
-    with get_session_factory()() as db:
-        mcp = DiffloreMcpServer(db=db)
-        return run_stdio_server(token=resolved_token, stdin=stdin, stdout=stdout, server=mcp)
+    settings = get_settings()
+    qdrant_client = QdrantClient(
+        url=settings.qdrant_url,
+        timeout=settings.difflore_readiness_timeout_seconds,
+    )
+    redis_client = None
+    cache: CacheStore | None = None
+    try:
+        redis_client = get_redis_client(settings.redis_url, decode_responses=False)
+        cache = CacheStore(redis_client)
+    except Exception:
+        redis_client = None
+        cache = None
+
+    try:
+        embedder = create_embedding_adapter(settings, cache=cache)
+        store = QdrantChunkStore(
+            qdrant_client,
+            collection_name=settings.qdrant_collection_name,
+            embedding_dimension=embedder.dimension,
+        )
+        retrieval_service = RetrievalService(
+            store=store,
+            embedder=embedder,
+            cache=cache,
+            settings=settings,
+        )
+        with get_session_factory()() as db:
+            mcp = DiffloreMcpServer(
+                settings=settings,
+                db=db,
+                retrieval_service=retrieval_service,
+            )
+            return run_stdio_server(token=resolved_token, stdin=stdin, stdout=stdout, server=mcp)
+    finally:
+        qdrant_client.close()
+        if redis_client is not None:
+            redis_client.close()
 
 
 def main() -> None:
