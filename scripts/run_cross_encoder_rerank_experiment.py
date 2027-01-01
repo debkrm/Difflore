@@ -74,7 +74,8 @@ def build_rerank_experiment_adapters(
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     parser = argparse.ArgumentParser(
-        description="Run PR 3 cross-encoder reranking experiment with dev/frozen acceptance gate."
+        description="Run PR 3 cross-encoder reranking experiment with dev/frozen acceptance gate.",
+        formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
     parser.add_argument("--repo-root", type=Path, default=Path("."))
     parser.add_argument(
@@ -85,7 +86,8 @@ def main() -> None:
     parser.add_argument(
         "--frozen-dataset",
         type=Path,
-        default=Path("evals/datasets/m10_frozen_benchmark.json"),
+        default=Path("evals/datasets/m12_retrieval_frozen.json"),
+        help="Path to frozen retrieval benchmark dataset.",
     )
     parser.add_argument("--offline", action="store_true", help="Use Hash + SimpleLexicalReranker.")
     parser.add_argument("--embedder-model", default="BAAI/bge-small-en-v1.5")

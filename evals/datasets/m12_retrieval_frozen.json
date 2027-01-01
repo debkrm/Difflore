@@ -1,0 +1,268 @@
+{
+  "dataset_name": "m12_retrieval_frozen",
+  "version": "1.2.0",
+  "split": "frozen_test",
+  "description": "Expanded multi-category frozen retrieval benchmark (30 cases across 5 categories), strictly disjoint from evals/datasets/m11_retrieval_dev.json while preserving evals/datasets/m10_frozen_benchmark.json backward compatibility.",
+  "category_counts": {
+    "architecture": 6,
+    "exact_symbol_lookup": 6,
+    "error_message_lookup": 6,
+    "cross_file_data_flow": 6,
+    "documentation": 6
+  },
+  "cases": [
+    {
+      "id": "FRZ-ARCH-001",
+      "category": "architecture",
+      "query": "How does Difflore enforce read-only vs mutating tool boundaries and approval gates?",
+      "expected_files": [
+        "src/difflore/tools/registry.py",
+        "src/difflore/tools/mutating_registry.py",
+        "src/difflore/pr/service.py"
+      ],
+      "expected_symbols": ["ReadOnlyToolRegistry", "MutatingToolRegistry", "PrService"]
+    },
+    {
+      "id": "FRZ-ARCH-002",
+      "category": "architecture",
+      "query": "How does hybrid retrieval combine dense vectors and BM25 sparse vectors in Qdrant?",
+      "expected_files": [
+        "src/difflore/rag/qdrant_store.py",
+        "src/difflore/rag/retrieval.py"
+      ],
+      "expected_symbols": ["QdrantChunkStore", "RetrievalService"]
+    },
+    {
+      "id": "FRZ-ARCH-003",
+      "category": "architecture",
+      "query": "How does Difflore issue and verify HMAC-signed bearer tokens and enforce workspace role membership?",
+      "expected_files": ["src/difflore/core/auth.py"],
+      "expected_symbols": ["create_access_token", "verify_access_token", "require_workspace_role"]
+    },
+    {
+      "id": "FRZ-ARCH-004",
+      "category": "architecture",
+      "query": "How does Difflore enforce per-workspace rate limiting and sanitize X-Request-ID headers?",
+      "expected_files": [
+        "src/difflore/api/middleware.py",
+        "src/difflore/core/redis_client.py"
+      ],
+      "expected_symbols": ["RequestIDMiddleware", "enforce_rate_limit", "RateLimiter"]
+    },
+    {
+      "id": "FRZ-ARCH-005",
+      "category": "architecture",
+      "query": "How does Difflore isolate /pr git operations onto a working branch and scan diffs for secrets before commit?",
+      "expected_files": ["src/difflore/pr/workspace.py"],
+      "expected_symbols": ["TaskGitWorkspace", "scan_diff_for_secrets", "validate_working_branch_name"]
+    },
+    {
+      "id": "FRZ-ARCH-006",
+      "category": "architecture",
+      "query": "How does Difflore track token usage, zero-cost local inference, and Prometheus metrics across API and worker?",
+      "expected_files": [
+        "src/difflore/core/cost.py",
+        "src/difflore/core/observability.py"
+      ],
+      "expected_symbols": ["estimate_llm_cost_usd", "record_usage", "MetricsRegistry"]
+    },
+    {
+      "id": "FRZ-SYM-001",
+      "category": "exact_symbol_lookup",
+      "query": "deduplicate_overlapping_chunks",
+      "expected_files": ["src/difflore/rag/retrieval.py"],
+      "expected_symbols": ["deduplicate_overlapping_chunks"]
+    },
+    {
+      "id": "FRZ-SYM-002",
+      "category": "exact_symbol_lookup",
+      "query": "tokenize_for_bm25",
+      "expected_files": ["src/difflore/rag/qdrant_store.py"],
+      "expected_symbols": ["tokenize_for_bm25"]
+    },
+    {
+      "id": "FRZ-SYM-003",
+      "category": "exact_symbol_lookup",
+      "query": "BaselineBugClassifier",
+      "expected_files": ["src/difflore/fix/classifier.py"],
+      "expected_symbols": ["BaselineBugClassifier"]
+    },
+    {
+      "id": "FRZ-SYM-004",
+      "category": "exact_symbol_lookup",
+      "query": "CrossEncoderReranker",
+      "expected_files": ["src/difflore/rag/retrieval.py"],
+      "expected_symbols": ["CrossEncoderReranker"]
+    },
+    {
+      "id": "FRZ-SYM-005",
+      "category": "exact_symbol_lookup",
+      "query": "GitHubMcpAdapter",
+      "expected_files": ["src/difflore/integrations/github_mcp.py"],
+      "expected_symbols": ["GitHubMcpAdapter"]
+    },
+    {
+      "id": "FRZ-SYM-006",
+      "category": "exact_symbol_lookup",
+      "query": "DiscordAskBot",
+      "expected_files": ["src/difflore/bot/discord_bot.py"],
+      "expected_symbols": ["DiscordAskBot"]
+    },
+    {
+      "id": "FRZ-ERR-001",
+      "category": "error_message_lookup",
+      "query": "Invalid bearer token signature",
+      "expected_files": ["src/difflore/core/auth.py"],
+      "expected_symbols": ["verify_access_token"]
+    },
+    {
+      "id": "FRZ-ERR-002",
+      "category": "error_message_lookup",
+      "query": "No working branch created; create_branch must run first",
+      "expected_files": ["src/difflore/pr/workspace.py"],
+      "expected_symbols": ["TaskGitWorkspace.ensure_on_working_branch"]
+    },
+    {
+      "id": "FRZ-ERR-003",
+      "category": "error_message_lookup",
+      "query": "Existing Qdrant collection has no persisted experiment metadata",
+      "expected_files": ["src/difflore/rag/qdrant_store.py"],
+      "expected_symbols": ["QdrantChunkStore.ensure_collection"]
+    },
+    {
+      "id": "FRZ-ERR-004",
+      "category": "error_message_lookup",
+      "query": "Neither repository workspace nor database is available",
+      "expected_files": ["src/difflore/tools/fix_tools.py"],
+      "expected_symbols": ["_collect_test_files"]
+    },
+    {
+      "id": "FRZ-ERR-005",
+      "category": "error_message_lookup",
+      "query": "Bootstrap secret required to issue access tokens",
+      "expected_files": ["src/difflore/api/routes/v1/workspaces.py"],
+      "expected_symbols": ["issue_access_token"]
+    },
+    {
+      "id": "FRZ-ERR-006",
+      "category": "error_message_lookup",
+      "query": "PostgreSQL health check returned false",
+      "expected_files": ["src/difflore/api/routes/health.py"],
+      "expected_symbols": ["health_alerts"]
+    },
+    {
+      "id": "FRZ-FLOW-001",
+      "category": "cross_file_data_flow",
+      "query": "How does an /ask HTTP request flow from the v1 ask API route into dependency injection and AskService?",
+      "expected_files": [
+        "src/difflore/api/routes/v1/ask.py",
+        "src/difflore/api/deps.py"
+      ],
+      "expected_symbols": ["ask_codebase", "ask_codebase_stream", "get_ask_service"]
+    },
+    {
+      "id": "FRZ-FLOW-002",
+      "category": "cross_file_data_flow",
+      "query": "How do Discord /ask, /fix, /docs, and /pr slash commands format replies and call backend API routes?",
+      "expected_files": [
+        "src/difflore/bot/discord_bot.py",
+        "src/difflore/api/routes/v1/router.py"
+      ],
+      "expected_symbols": ["DiscordAskBot", "api_info"]
+    },
+    {
+      "id": "FRZ-FLOW-003",
+      "category": "cross_file_data_flow",
+      "query": "How does /pr proposal creation, approval, and GitHub pull request creation flow through the PR route, PrService, and GitHubClient?",
+      "expected_files": [
+        "src/difflore/api/routes/v1/pr.py",
+        "src/difflore/pr/service.py",
+        "src/difflore/pr/github.py"
+      ],
+      "expected_symbols": ["propose_pr_change", "approve_pr_change", "PrService", "GitHubClient"]
+    },
+    {
+      "id": "FRZ-FLOW-004",
+      "category": "cross_file_data_flow",
+      "query": "How does Difflore normalize external GitHub MCP HTTP errors and wrap GitHub API actions?",
+      "expected_files": [
+        "src/difflore/integrations/github_mcp.py",
+        "src/difflore/mcp/schemas.py"
+      ],
+      "expected_symbols": ["GitHubMcpAdapter", "normalize_github_http_error", "NormalizedToolError"]
+    },
+    {
+      "id": "FRZ-FLOW-005",
+      "category": "cross_file_data_flow",
+      "query": "How do mutating tools enforce persisted ActionApproval records and write AuditEvent entries?",
+      "expected_files": [
+        "src/difflore/tools/mutating_registry.py",
+        "src/difflore/tools/mutating.py",
+        "src/difflore/db/models.py"
+      ],
+      "expected_symbols": ["MutatingToolRegistry", "run_apply_patch", "ActionApproval", "AuditEvent"]
+    },
+    {
+      "id": "FRZ-FLOW-006",
+      "category": "cross_file_data_flow",
+      "query": "How are numbered file views and branch files reconstructed from CodeChunk rows in neutral RAG context helpers?",
+      "expected_files": [
+        "src/difflore/rag/context.py",
+        "src/difflore/rag/retrieval.py"
+      ],
+      "expected_symbols": ["build_numbered_file_views", "load_branch_files", "assemble_context"]
+    },
+    {
+      "id": "FRZ-DOCS-001",
+      "category": "documentation",
+      "query": "What are the locked v1 stack decisions and deferred surfaces in the architecture decision record?",
+      "expected_files": ["docs/adr/0001-locked-v1-architecture.md"],
+      "expected_symbols": ["2. Decisions"]
+    },
+    {
+      "id": "FRZ-DOCS-002",
+      "category": "documentation",
+      "query": "How do you run pg_dump backup and Qdrant snapshot restore in the disaster recovery procedure?",
+      "expected_files": [
+        "docs/disaster-recovery.md",
+        "scripts/backup.sh",
+        "scripts/restore.sh"
+      ],
+      "expected_symbols": ["2. Backup Procedure", "3. Restore Procedure"]
+    },
+    {
+      "id": "FRZ-DOCS-003",
+      "category": "documentation",
+      "query": "What monitoring metrics, alertable health endpoints, and secret mount paths are documented in the operations runbook?",
+      "expected_files": ["docs/operations-runbook.md"],
+      "expected_symbols": ["3. Secret Injection", "4. Monitoring, Metrics, and Alertable Health Checks"]
+    },
+    {
+      "id": "FRZ-DOCS-004",
+      "category": "documentation",
+      "query": "What transports, authentication scopes, and difflore:// resources does the Difflore MCP server document?",
+      "expected_files": ["docs/mcp-server.md"],
+      "expected_symbols": ["Authentication & Workspace Scoping", "Exposed Tools & Resources"]
+    },
+    {
+      "id": "FRZ-DOCS-005",
+      "category": "documentation",
+      "query": "What security controls and threat mitigations for prompt injection, path traversal, and approval gates are documented?",
+      "expected_files": [
+        "docs/threat-model.md",
+        "docs/security-review.md"
+      ],
+      "expected_symbols": ["2. Threat Scenarios & Mitigations", "4. Approval Gate & Audit Requirements"]
+    },
+    {
+      "id": "FRZ-DOCS-006",
+      "category": "documentation",
+      "query": "How are Difflore's /ask, /fix, /docs, and /pr command contracts and v1 scope defined in the PRD?",
+      "expected_files": [
+        "docs/prd.md",
+        "README.md"
+      ],
+      "expected_symbols": ["3. Command Contracts"]
+    }
+  ]
+}
