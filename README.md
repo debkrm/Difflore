@@ -6,7 +6,7 @@
   </p>
   <p>
     <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT" /></a>
-    <img src="https://img.shields.io/badge/Version-v1.1.0-brightgreen.svg" alt="Version: v1.1.0" />
+    <img src="https://img.shields.io/badge/Version-v1.2.0-brightgreen.svg" alt="Version: v1.2.0" />
     <img src="https://img.shields.io/badge/Python-3.11%2B-3776AB.svg" alt="Python 3.11+" />
     <img src="https://img.shields.io/badge/Deploy-Docker%20Compose-2496ED.svg" alt="Docker Compose" />
   </p>
@@ -27,6 +27,7 @@ Every mutating action (`write_file`, `apply_patch`, `run_tests`, `create_branch`
 - **MCP Server & External Integrations:** Workspace-scoped Model Context Protocol server (`difflore-mcp` stdio & HTTP JSON-RPC) with GitHub MCP adapter.
 - **Production Hardened (v1.0.0):** Caddy TLS termination, HMAC-SHA256 bearer auth & workspace RBAC, per-user/workspace Redis rate limits, Prometheus `/metrics`, `/health/alerts`, RQ dead-letter queue replay, PostgreSQL + Qdrant backup/restore scripts, and cost/usage attribution.
 - **Reproducible Evaluation Suite (v1.1.0):** Experiment-fingerprinted Qdrant collections, `embed_query`/`embed_documents` separation, BGE + Cross-Encoder acceptance gates, 90-case `dev`/`frozen_test` benchmark, isolated patch verification, and multi-provider LLM runner (`offline`, `ollama`, `groq`, `gemini`).
+- **Live Grounding, Expanded Retrieval & Operational Validation (v1.2.0):** Line-numbered file/diff grounding across `/ask`, `/fix`, `/docs`, and `/pr`, 30-case 5-category frozen retrieval benchmark (`m12_retrieval_frozen.json`), live Docker Compose + Caddy TLS + GitHub PR + PostgreSQL/Qdrant DR drill, and verified Claude Desktop + HTTP/stdio MCP interoperability.
 - **Free-Build Ready:** Runs 100% locally with Ollama (`llama3.1:8b`) and Sentence Transformers / hash embeddings with `$0.00` SaaS cost; optional Groq, Google Gemini, OpenAI, and Anthropic adapters sit behind the same `LLMAdapter` interface.
 
 ## Architecture & Stack
@@ -115,7 +116,7 @@ To enable the Discord Gateway bot, set `DISCORD_BOT_TOKEN` and `DISCORD_APPLICAT
 
 ## Evaluation & Benchmarks
 
-Difflore includes frozen evaluation benchmarks (`evals/datasets/`), a reproducible MIT-licensed, secret-filtered training corpus (`scripts/build_m10_corpus.py`), baseline model versioning (`ModelRegistry`), and a provider-independent 90-case LLM evaluation runner (`scripts/run_llm_eval.py`) supporting `offline`, `ollama`, `groq`, and `gemini` (configure `GROQ_API_KEY` / `GEMINI_API_KEY` in `.env` without modifying production defaults). See [Milestone 10 Evaluation Report](./docs/m10-evaluation-report.md), [v1.1 PR 5 Multi-Provider LLM Evaluation Report](./docs/v11-pr5-multi-provider-llm-eval.md), and [Model Registry Notes](./docs/m10-model-registry.md).
+Difflore includes frozen evaluation benchmarks (`evals/datasets/`), a reproducible MIT-licensed, secret-filtered training corpus (`scripts/build_m10_corpus.py`), baseline model versioning (`ModelRegistry`), and a provider-independent 90-case LLM evaluation runner (`scripts/run_llm_eval.py`) supporting `offline`, `ollama`, `groq`, and `gemini` (configure `GROQ_API_KEY` / `GEMINI_API_KEY` in `.env` without modifying production defaults). See [Milestone 10 Evaluation Report](./docs/m10-evaluation-report.md), [v1.1 PR 5 Multi-Provider LLM Evaluation Report](./docs/v11-pr5-multi-provider-llm-eval.md), [v1.2 PR 3 Retrieval & Cross-Encoder Report](./docs/v12-pr3-retrieval-cross-encoder-eval.md), [v1.2 PR 4 Operational Readiness Report](./docs/v12-pr4-operational-readiness.md), and [Model Registry Notes](./docs/m10-model-registry.md).
 
 ## Local Testing
 
@@ -134,6 +135,8 @@ pytest tests/unit -v
 - [Product Requirements (PRD)](./docs/prd.md) & [Threat Model](./docs/threat-model.md)
 - [Milestones & Roadmap](./MILESTONES.md)
 - [v1.1 Multi-Provider LLM Evaluation Report](./docs/v11-pr5-multi-provider-llm-eval.md)
+- [v1.2 Retrieval & Cross-Encoder Report](./docs/v12-pr3-retrieval-cross-encoder-eval.md)
+- [v1.2 Operational Readiness Report](./docs/v12-pr4-operational-readiness.md)
 - [Operations Runbook](./docs/operations-runbook.md)
 - [Security Review](./docs/security-review.md)
 - [Cost & Usage Report](./docs/cost-usage-report.md)
