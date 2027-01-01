@@ -52,7 +52,14 @@ def test_llm_adapters_with_mock_transports() -> None:
         assert request.url.path == "/api/chat"
         return httpx.Response(
             200,
-            json={"message": {"content": "ollama reply"}, "prompt_eval_count": 10, "eval_count": 5},
+            json={
+                "model": "llama3.1:8b",
+                "message": {"role": "assistant", "content": "ollama reply"},
+                "done": True,
+                "done_reason": "stop",
+                "prompt_eval_count": 10,
+                "eval_count": 5,
+            },
         )
 
     ollama = OllamaLLMAdapter(client=httpx.Client(transport=httpx.MockTransport(ollama_handler)))
@@ -65,7 +72,17 @@ def test_llm_adapters_with_mock_transports() -> None:
         return httpx.Response(
             200,
             json={
-                "choices": [{"message": {"content": "openai reply"}}],
+                "id": "chatcmpl-test",
+                "object": "chat.completion",
+                "created": 1,
+                "model": "gpt-4o-mini",
+                "choices": [
+                    {
+                        "index": 0,
+                        "message": {"role": "assistant", "content": "openai reply"},
+                        "finish_reason": "stop",
+                    }
+                ],
                 "usage": {"prompt_tokens": 12, "completion_tokens": 8},
             },
         )
@@ -77,11 +94,17 @@ def test_llm_adapters_with_mock_transports() -> None:
     assert openai.generate([LLMMessage(role="user", content="hi")]).content == "openai reply"
 
     def anthropic_handler(request: httpx.Request) -> httpx.Response:
-        assert request.headers["x-api-key"] == "ant-test"
+        assert request.headers["authorization"] == "Bearer ant-test"
+        assert "x-api-key" not in request.headers
         return httpx.Response(
             200,
             json={
+                "id": "msg-test",
+                "type": "message",
+                "role": "assistant",
+                "model": "claude-sonnet-4-6",
                 "content": [{"type": "text", "text": "anthropic reply"}],
+                "stop_reason": "end_turn",
                 "usage": {"input_tokens": 9, "output_tokens": 4},
             },
         )
@@ -109,8 +132,17 @@ def test_llm_adapters_with_mock_transports() -> None:
         return httpx.Response(
             200,
             json={
+                "id": "chatcmpl-groq",
+                "object": "chat.completion",
+                "created": 1,
                 "model": "openai/gpt-oss-120b",
-                "choices": [{"message": {"content": '{"ok": true}'}, "finish_reason": "stop"}],
+                "choices": [
+                    {
+                        "index": 0,
+                        "message": {"role": "assistant", "content": '{"ok": true}'},
+                        "finish_reason": "stop",
+                    }
+                ],
                 "usage": {"prompt_tokens": 11, "completion_tokens": 6},
             },
         )
@@ -129,7 +161,7 @@ def test_llm_adapters_with_mock_transports() -> None:
         assert "key=" not in str(request.url)
         assert request.url.path.endswith("/models/gemini-3.5-flash-lite:generateContent")
         body = json.loads(request.content.decode("utf-8"))
-        assert body["system_instruction"]["parts"][0]["text"] == "sys prompt"
+        assert body["systemInstruction"]["parts"][0]["text"] == "sys prompt"
         assert body["contents"][0]["role"] == "user"
         assert body["generationConfig"]["responseMimeType"] == "application/json"
         return httpx.Response(
@@ -139,10 +171,11 @@ def test_llm_adapters_with_mock_transports() -> None:
                 "candidates": [
                     {
                         "content": {
+                            "role": "model",
                             "parts": [
                                 {"text": "internal thought", "thought": True},
                                 {"text": '{"answer": "gemini reply"}'},
-                            ]
+                            ],
                         },
                         "finishReason": "STOP",
                     }
@@ -166,6 +199,23 @@ def test_llm_adapters_with_mock_transports() -> None:
     assert gemini_res.model_version == "gemini-2.5-flash-001"
     assert gemini_res.content == '{"answer": "gemini reply"}'
     assert gemini_res.total_tokens == 21
+
+
+def test_langchain_chat_model_adapter_with_fake_list_model() -> None:
+    from langchain_core.language_models.fake_chat_models import FakeListChatModel
+
+    from difflore.agent.llm import LangChainChatModelAdapter
+
+    adapter = LangChainChatModelAdapter(
+        provider="fake",
+        model="fake-chat-v1",
+        chat_model=FakeListChatModel(responses=['{"ok": true}']),
+    )
+    res = adapter.generate([LLMMessage(role="user", content="ping")])
+    assert res.provider == "fake"
+    assert res.model == "fake-chat-v1"
+    assert res.content == '{"ok": true}'
+    assert res.total_tokens >= 2
 
 
 def test_create_llm_adapter_validation() -> None:

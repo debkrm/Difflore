@@ -6,7 +6,7 @@
   </p>
   <p>
     <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT" /></a>
-    <img src="https://img.shields.io/badge/Version-v1.2.0-brightgreen.svg" alt="Version: v1.2.0" />
+    <img src="https://img.shields.io/badge/Version-v1.3.0-brightgreen.svg" alt="Version: v1.3.0" />
     <img src="https://img.shields.io/badge/Python-3.11%2B-3776AB.svg" alt="Python 3.11+" />
     <img src="https://img.shields.io/badge/Deploy-Docker%20Compose-2496ED.svg" alt="Docker Compose" />
   </p>
@@ -28,6 +28,7 @@ Every mutating action (`write_file`, `apply_patch`, `run_tests`, `create_branch`
 - **Production Hardened (v1.0.0):** Caddy TLS termination, HMAC-SHA256 bearer auth & workspace RBAC, per-user/workspace Redis rate limits, Prometheus `/metrics`, `/health/alerts`, RQ dead-letter queue replay, PostgreSQL + Qdrant backup/restore scripts, and cost/usage attribution.
 - **Reproducible Evaluation Suite (v1.1.0):** Experiment-fingerprinted Qdrant collections, `embed_query`/`embed_documents` separation, BGE + Cross-Encoder acceptance gates, 90-case `dev`/`frozen_test` benchmark, isolated patch verification, and multi-provider LLM runner (`offline`, `ollama`, `groq`, `gemini`).
 - **Live Grounding, Expanded Retrieval & Operational Validation (v1.2.0):** Line-numbered file/diff grounding across `/ask`, `/fix`, `/docs`, and `/pr`, 30-case 5-category frozen retrieval benchmark (`m12_retrieval_frozen.json`), live Docker Compose + Caddy TLS + GitHub PR + PostgreSQL/Qdrant DR drill, and verified Claude Desktop + HTTP/stdio MCP interoperability.
+- **LangChain & LangGraph Cutover (v1.3.0):** All concrete LLM (`Ollama`, `OpenAI`, `Groq`, `Gemini`, `Anthropic`) and embedding (`HuggingFace`/`SentenceTransformers`, `Ollama`, `OpenAI`) adapters powered by LangChain `BaseChatModel`/`Embeddings`, and `ReadOnlyAgentOrchestrator` compiled over a LangGraph `StateGraph` (`seed_retrieval` -> `reason_step` -> `execute_tool`/`finalize`) with full test and eval parity.
 - **Free-Build Ready:** Runs 100% locally with Ollama (`llama3.1:8b`) and Sentence Transformers / hash embeddings with `$0.00` SaaS cost; optional Groq, Google Gemini, OpenAI, and Anthropic adapters sit behind the same `LLMAdapter` interface.
 
 ## Architecture & Stack
@@ -35,6 +36,7 @@ Every mutating action (`write_file`, `apply_patch`, `run_tests`, `create_branch`
 | Layer | Technology |
 | --- | --- |
 | **API & Streaming** | FastAPI + Uvicorn + Server-Sent Events (SSE) |
+| **Agent & Adapters** | LangGraph (`StateGraph`) + LangChain (`BaseChatModel`, `Embeddings`) |
 | **Chat Surface** | Discord Gateway Bot (`/ask`, `/fix`, `/docs`, `/pr`) |
 | **Background Jobs** | Redis + RQ Worker (`with_scheduler=True`, exponential backoff, DLQ) |
 | **Database & Migrations** | PostgreSQL 16 + SQLAlchemy 2.0 + Alembic |

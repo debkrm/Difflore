@@ -1,4 +1,4 @@
-"""Embedding adapters and Redis-backed embedding cache for Milestone 3."""
+"""LangChain-backed embedding adapters and Redis-backed embedding cache for Milestone 3."""
 
 from __future__ import annotations
 
@@ -10,9 +10,14 @@ from abc import ABC, abstractmethod
 from typing import Any
 
 import httpx
+from langchain_core.embeddings import Embeddings
+from langchain_huggingface import HuggingFaceEmbeddings
+from langchain_ollama import OllamaEmbeddings
+from langchain_openai import OpenAIEmbeddings
 
 from difflore.core.config import Settings, get_settings
 from difflore.core.errors import ServiceUnavailableError, ValidationError
+from difflore.core.logging import redact_secrets
 from difflore.core.redis_client import CacheStore
 
 logger = logging.getLogger(__name__)
@@ -97,8 +102,71 @@ class HashEmbeddingAdapter(EmbeddingAdapter):
         return [self._embed_one(t) for t in texts]
 
 
-class SentenceTransformersEmbeddingAdapter(EmbeddingAdapter):
-    """Local Sentence Transformers adapter (requires optional `sentence-transformers` package)."""
+class LangChainEmbeddingAdapter(EmbeddingAdapter):
+    """Shared adapter bridging any LangChain `Embeddings` backend to `EmbeddingAdapter`."""
+
+    def __init__(
+        self,
+        *,
+        provider: str,
+        model_name: str,
+        dimension: int,
+        query_prefix: str = "",
+        document_prefix: str = "",
+        normalization: bool = True,
+        revision: str = "unspecified",
+        embeddings: Embeddings | None = None,
+    ) -> None:
+        self._provider = provider
+        self.model_name = model_name
+        self.dimension = dimension
+        self.query_prefix = query_prefix
+        self.document_prefix = document_prefix
+        self.normalization = normalization
+        self.revision = revision
+        self._embeddings: Embeddings | None = embeddings
+
+    def _build_embeddings(self) -> Embeddings:
+        raise ServiceUnavailableError(
+            f"No LangChain Embeddings backend configured for {self._provider}",
+            details={"embedding_provider": self._provider},
+        )
+
+    def _ensure_embeddings(self) -> Embeddings:
+        if self._embeddings is None:
+            self._embeddings = self._build_embeddings()
+        return self._embeddings
+
+    def embed_texts(self, texts: list[str]) -> list[list[float]]:
+        if not texts:
+            return []
+        backend = self._ensure_embeddings()
+        try:
+            raw_vectors = backend.embed_documents(texts)
+        except (ServiceUnavailableError, ValidationError):
+            raise
+        except Exception as exc:  # noqa: BLE001
+            raise ServiceUnavailableError(
+                f"{self._provider} embedding backend unavailable",
+                details={"provider": self._provider, "error": redact_secrets(str(exc))},
+            ) from exc
+
+        vectors = [[float(x) for x in vec] for vec in raw_vectors]
+        if len(vectors) != len(texts):
+            raise ServiceUnavailableError(
+                f"{self._provider} returned unexpected embedding count",
+                details={
+                    "provider": self._provider,
+                    "expected": len(texts),
+                    "actual": len(vectors),
+                },
+            )
+        _validate_dimensions(vectors, self.dimension, provider=self._provider)
+        return vectors
+
+
+class SentenceTransformersEmbeddingAdapter(LangChainEmbeddingAdapter):
+    """Local HuggingFace/SentenceTransformers adapter via LangChain `HuggingFaceEmbeddings`."""
 
     def __init__(
         self,
@@ -109,44 +177,39 @@ class SentenceTransformersEmbeddingAdapter(EmbeddingAdapter):
         document_prefix: str = "",
         normalize_embeddings: bool = True,
         revision: str = "unspecified",
+        embeddings: Embeddings | None = None,
     ) -> None:
-        self.model_name = model_name
-        self.dimension = dimension
-        self.query_prefix = query_prefix
-        self.document_prefix = document_prefix
-        self.normalization = normalize_embeddings
-        self.revision = revision
-        self._model: Any | None = None
+        super().__init__(
+            provider="sentence_transformers",
+            model_name=model_name,
+            dimension=dimension,
+            query_prefix=query_prefix,
+            document_prefix=document_prefix,
+            normalization=normalize_embeddings,
+            revision=revision,
+            embeddings=embeddings,
+        )
 
-    def _get_model(self) -> Any:
-        if self._model is None:
-            try:
-                from sentence_transformers import SentenceTransformer
-            except ImportError as exc:
-                raise ServiceUnavailableError(
-                    "sentence-transformers is not installed; install difflore[ml] "
-                    "or use ollama/hash",
-                    details={"embedding_provider": "sentence_transformers"},
-                ) from exc
-            kwargs: dict[str, Any] = {}
-            rev = (self.revision or "").strip()
-            if rev and rev != "unspecified":
-                kwargs["revision"] = rev
-            self._model = SentenceTransformer(self.model_name, **kwargs)
-        return self._model
-
-    def embed_texts(self, texts: list[str]) -> list[list[float]]:
-        if not texts:
-            return []
-        model = self._get_model()
-        raw = model.encode(texts, normalize_embeddings=self.normalization)
-        vectors = [[float(x) for x in row] for row in raw]
-        _validate_dimensions(vectors, self.dimension, provider="sentence_transformers")
-        return vectors
+    def _build_embeddings(self) -> Embeddings:
+        model_kwargs: dict[str, Any] = {}
+        rev = (self.revision or "").strip()
+        if rev and rev != "unspecified":
+            model_kwargs["revision"] = rev
+        try:
+            return HuggingFaceEmbeddings(
+                model_name=self.model_name,
+                model_kwargs=model_kwargs,
+                encode_kwargs={"normalize_embeddings": self.normalization},
+            )
+        except ImportError as exc:
+            raise ServiceUnavailableError(
+                "sentence-transformers is not installed; install difflore[ml] or use ollama/hash",
+                details={"embedding_provider": "sentence_transformers"},
+            ) from exc
 
 
-class OllamaEmbeddingAdapter(EmbeddingAdapter):
-    """Local Ollama HTTP embedding adapter."""
+class OllamaEmbeddingAdapter(LangChainEmbeddingAdapter):
+    """Local Ollama embedding adapter backed by LangChain `OllamaEmbeddings`."""
 
     def __init__(
         self,
@@ -158,44 +221,37 @@ class OllamaEmbeddingAdapter(EmbeddingAdapter):
         query_prefix: str = "",
         document_prefix: str = "",
         revision: str = "unspecified",
+        client: httpx.Client | None = None,
+        embeddings: Embeddings | None = None,
     ) -> None:
         self.base_url = base_url.rstrip("/")
-        self.model_name = model_name
-        self.dimension = dimension
         self.timeout_seconds = timeout_seconds
-        self.query_prefix = query_prefix
-        self.document_prefix = document_prefix
-        self.normalization = False
-        self.revision = revision
+        self._client = client
+        super().__init__(
+            provider="ollama",
+            model_name=model_name,
+            dimension=dimension,
+            query_prefix=query_prefix,
+            document_prefix=document_prefix,
+            normalization=False,
+            revision=revision,
+            embeddings=embeddings,
+        )
 
-    def embed_texts(self, texts: list[str]) -> list[list[float]]:
-        if not texts:
-            return []
-        vectors: list[list[float]] = []
-        try:
-            with httpx.Client(timeout=self.timeout_seconds) as client:
-                resp = client.post(
-                    f"{self.base_url}/api/embed",
-                    json={"model": self.model_name, "input": texts},
-                )
-                resp.raise_for_status()
-                data = resp.json()
-                raw_embeddings = data.get("embeddings") or []
-                for vec in raw_embeddings:
-                    vectors.append([float(x) for x in vec])
-        except httpx.HTTPError as exc:
-            raise ServiceUnavailableError(
-                "Ollama embedding endpoint unavailable",
-                details={"base_url": self.base_url, "error": str(exc)},
-            ) from exc
-        if len(vectors) != len(texts):
-            raise ServiceUnavailableError("Ollama returned unexpected embedding count")
-        _validate_dimensions(vectors, self.dimension, provider="ollama")
-        return vectors
+    def _build_embeddings(self) -> Embeddings:
+        client_kwargs: dict[str, Any] = {"timeout": self.timeout_seconds}
+        if self._client is not None and getattr(self._client, "_transport", None) is not None:
+            client_kwargs["transport"] = self._client._transport
+        return OllamaEmbeddings(
+            model=self.model_name,
+            base_url=self.base_url,
+            validate_model_on_init=False,
+            client_kwargs=client_kwargs,
+        )
 
 
-class OpenAIEmbeddingAdapter(EmbeddingAdapter):
-    """Optional hosted OpenAI-compatible embedding adapter."""
+class OpenAIEmbeddingAdapter(LangChainEmbeddingAdapter):
+    """Hosted OpenAI-compatible embedding adapter backed by LangChain `OpenAIEmbeddings`."""
 
     def __init__(
         self,
@@ -208,37 +264,33 @@ class OpenAIEmbeddingAdapter(EmbeddingAdapter):
         query_prefix: str = "",
         document_prefix: str = "",
         revision: str = "unspecified",
+        client: httpx.Client | None = None,
+        embeddings: Embeddings | None = None,
     ) -> None:
         self.api_key = api_key
-        self.model_name = model_name
-        self.dimension = dimension
         self.base_url = base_url.rstrip("/")
         self.timeout_seconds = timeout_seconds
-        self.query_prefix = query_prefix
-        self.document_prefix = document_prefix
-        self.normalization = True
-        self.revision = revision
+        self._client = client
+        super().__init__(
+            provider="openai",
+            model_name=model_name,
+            dimension=dimension,
+            query_prefix=query_prefix,
+            document_prefix=document_prefix,
+            normalization=True,
+            revision=revision,
+            embeddings=embeddings,
+        )
 
-    def embed_texts(self, texts: list[str]) -> list[list[float]]:
-        if not texts:
-            return []
-        try:
-            with httpx.Client(timeout=self.timeout_seconds) as client:
-                resp = client.post(
-                    f"{self.base_url}/embeddings",
-                    headers={"Authorization": f"Bearer {self.api_key}"},
-                    json={"model": self.model_name, "input": texts},
-                )
-                resp.raise_for_status()
-                items = resp.json().get("data", [])
-                vectors = [[float(x) for x in item["embedding"]] for item in items]
-                _validate_dimensions(vectors, self.dimension, provider="openai")
-                return vectors
-        except httpx.HTTPError as exc:
-            raise ServiceUnavailableError(
-                "Hosted OpenAI embedding endpoint unavailable",
-                details={"error": str(exc)},
-            ) from exc
+    def _build_embeddings(self) -> Embeddings:
+        return OpenAIEmbeddings(
+            model=self.model_name,
+            openai_api_key=self.api_key,
+            openai_api_base=self.base_url,
+            request_timeout=self.timeout_seconds,
+            check_embedding_ctx_length=False,
+            http_client=self._client,
+        )
 
 
 class CachedEmbeddingAdapter(EmbeddingAdapter):

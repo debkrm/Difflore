@@ -106,35 +106,43 @@ def test_create_embedding_adapter_validates_provider() -> None:
         create_embedding_adapter(Settings(embedding_provider="unknown_provider"))
 
 
-def test_ollama_adapter_raises_on_dimension_mismatch(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_ollama_adapter_raises_on_dimension_mismatch() -> None:
     import httpx
+    from langchain_core.embeddings import Embeddings
 
-    from difflore.rag.embeddings import OllamaEmbeddingAdapter
+    from difflore.rag.embeddings import LangChainEmbeddingAdapter, OllamaEmbeddingAdapter
 
-    class _FakeResp:
-        def raise_for_status(self) -> None:
-            return None
+    def _mock_ollama_embed(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/api/embed"
+        return httpx.Response(
+            200,
+            json={"model": "nomic-embed-text", "embeddings": [[0.1, 0.2, 0.3]]},
+        )
 
-        def json(self) -> dict[str, object]:
-            return {"embeddings": [[0.1, 0.2, 0.3]]}
-
-    class _FakeClient:
-        def __init__(self, *args: object, **kwargs: object) -> None:
-            pass
-
-        def __enter__(self) -> _FakeClient:
-            return self
-
-        def __exit__(self, *args: object) -> None:
-            return None
-
-        def post(self, *args: object, **kwargs: object) -> _FakeResp:
-            return _FakeResp()
-
-    monkeypatch.setattr(httpx, "Client", _FakeClient)
-    adapter = OllamaEmbeddingAdapter(base_url="http://localhost:11434", dimension=768)
+    adapter = OllamaEmbeddingAdapter(
+        base_url="http://localhost:11434",
+        dimension=768,
+        client=httpx.Client(transport=httpx.MockTransport(_mock_ollama_embed)),
+    )
     with pytest.raises(ValidationError, match="dimension mismatch"):
         adapter.embed_texts(["hello"])
+
+    class _FakeEmbeddings(Embeddings):
+        def embed_documents(self, texts: list[str]) -> list[list[float]]:
+            return [[float(idx + 1), 0.5, 0.5] for idx, _ in enumerate(texts)]
+
+        def embed_query(self, text: str) -> list[float]:
+            return [1.0, 0.5, 0.5]
+
+    lc_adapter = LangChainEmbeddingAdapter(
+        provider="custom-lc",
+        model_name="fake-lc-emb",
+        dimension=3,
+        query_prefix="Q: ",
+        embeddings=_FakeEmbeddings(),
+    )
+    assert lc_adapter.embed_documents(["a", "b"]) == [[1.0, 0.5, 0.5], [2.0, 0.5, 0.5]]
+    assert lc_adapter.embed_query("q") == [1.0, 0.5, 0.5]
 
 
 def test_qdrant_store_vector_lexical_hybrid_and_filters() -> None:

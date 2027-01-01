@@ -447,3 +447,55 @@ def test_orchestrator_blocking_llm_cancelled_promptly(
 
     assert state.status == "cancelled"
     assert elapsed < 0.5
+
+
+def test_orchestrator_langgraph_with_langchain_chat_model(
+    tmp_path: Path, tmp_settings: Settings
+) -> None:
+    from langchain_core.language_models.fake_chat_models import FakeListChatModel
+
+    from difflore.agent.llm import LangChainChatModelAdapter
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "service.py").write_text("def ping():\n    return 'pong'\n", encoding="utf-8")
+
+    llm = LangChainChatModelAdapter(
+        provider="fake",
+        model="fake-langgraph-v1",
+        chat_model=FakeListChatModel(
+            responses=[
+                json.dumps(
+                    {
+                        "thought": "Read service.py",
+                        "action": "read_file",
+                        "action_input": {"file_path": "service.py", "start_line": 1, "end_line": 5},
+                    }
+                ),
+                json.dumps(
+                    {
+                        "thought": "Synthesize final answer",
+                        "final_answer": (
+                            "ping returns 'pong' [debkrm/sample@12345678:service.py#L1-L2]."
+                        ),
+                        "confidence": "high",
+                    }
+                ),
+            ]
+        ),
+    )
+    orch = ReadOnlyAgentOrchestrator(
+        llm=llm,
+        registry=build_readonly_tool_registry(),
+        max_steps=4,
+        token_budget=8000,
+    )
+    assert orch.graph_nodes == ("seed_retrieval", "reason_step", "execute_tool", "finalize")
+
+    state = orch.run("What does ping return?", _make_ctx(tmp_settings, repo))
+    assert state.status == "completed"
+    assert state.confidence == "high"
+    assert state.steps_used == 2
+    assert len(state.tool_calls) == 1
+    assert state.tool_calls[0].tool_name == "read_file"
+    assert "pong" in (state.final_response or "")

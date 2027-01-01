@@ -1,4 +1,4 @@
-"""Bounded ReAct read-only agent orchestrator for /ask."""
+"""LangGraph-backed bounded ReAct read-only agent orchestrator for /ask."""
 
 from __future__ import annotations
 
@@ -7,7 +7,9 @@ import logging
 import threading
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
-from typing import Any, Literal
+from typing import Any, Literal, TypedDict
+
+from langgraph.graph import END, START, StateGraph
 
 from difflore.agent.llm import LLMAdapter, LLMMessage, extract_json_dict
 from difflore.rag.context import build_numbered_file_views, wrap_untrusted_data
@@ -74,6 +76,17 @@ class AgentState:
     tokens_used: int = 0
 
 
+class _ReActGraphState(TypedDict):
+    """Internal LangGraph state passed across graph nodes."""
+
+    question: str
+    messages: list[LLMMessage]
+    agent_state: AgentState
+    seen_citations: dict[tuple[str, int, int], ChunkCitation]
+    pending_action: dict[str, Any] | None
+    done: bool
+
+
 def _extract_json_action(text: str) -> dict[str, Any] | None:
     """Parse a JSON ReAct directive from LLM output if present."""
     return extract_json_dict(text)
@@ -126,7 +139,7 @@ def build_system_prompt(
 
 
 class ReadOnlyAgentOrchestrator:
-    """Executes a bounded ReAct loop using only read-only tools."""
+    """Executes a bounded ReAct loop over LangGraph using only read-only tools."""
 
     def __init__(
         self,
@@ -140,111 +153,114 @@ class ReadOnlyAgentOrchestrator:
         self._registry = registry
         self._max_steps = max_steps
         self._token_budget = token_budget
+        self.graph_nodes: tuple[str, ...] = (
+            "seed_retrieval",
+            "reason_step",
+            "execute_tool",
+            "finalize",
+        )
 
-    def run(
+    def _build_run_graph(
         self,
-        question: str,
-        ctx: ToolExecutionContext,
         *,
-        history: list[LLMMessage] | None = None,
-        cancel_event: threading.Event | None = None,
-        on_event: Callable[[AgentStreamEvent], None] | None = None,
-    ) -> AgentState:
-        """Run the bounded ReAct loop and return final AgentState."""
-        state = AgentState(
-            request_id=ctx.request_id,
-            user_request=question,
-            plan=[
-                "Inspect indexed codebase with read-only search and file tools",
-                "Verify symbol names, file paths, and line ranges",
-                "Synthesize grounded answer with citations and confidence",
+        ctx: ToolExecutionContext,
+        history: list[LLMMessage] | None,
+        cancel_event: threading.Event | None,
+        emit: Callable[
+            [
+                Literal["status", "plan", "tool_call", "observation", "final", "error"],
+                dict[str, Any],
             ],
-        )
+            None,
+        ],
+    ) -> Any:
+        """Build a compiled LangGraph `StateGraph` for a single `/ask` investigation run."""
 
-        def emit(
-            event: Literal["status", "plan", "tool_call", "observation", "final", "error"],
-            data: dict[str, Any],
-        ) -> None:
-            if on_event is not None:
-                on_event(AgentStreamEvent(event=event, data=data))
+        def seed_retrieval(graph_state: _ReActGraphState) -> dict[str, Any]:
+            state = graph_state["agent_state"]
+            question = graph_state["question"]
+            seen_citations = graph_state["seen_citations"]
 
-        emit("status", {"stage": "planning", "message": "Preparing read-only investigation"})
-        emit("plan", {"steps": state.plan})
+            emit("status", {"stage": "planning", "message": "Preparing read-only investigation"})
+            emit("plan", {"steps": state.plan})
 
-        system_prompt = build_system_prompt(
-            repo_full_name=ctx.repo_full_name,
-            branch_name=ctx.branch_name,
-            commit_sha=ctx.commit_sha,
-            tools_prompt=self._registry.schemas_prompt(),
-        )
-        messages: list[LLMMessage] = [LLMMessage(role="system", content=system_prompt)]
-        if history:
-            messages.extend(history)
-        messages.append(LLMMessage(role="user", content=question))
+            system_prompt = build_system_prompt(
+                repo_full_name=ctx.repo_full_name,
+                branch_name=ctx.branch_name,
+                commit_sha=ctx.commit_sha,
+                tools_prompt=self._registry.schemas_prompt(),
+            )
+            messages: list[LLMMessage] = [LLMMessage(role="system", content=system_prompt)]
+            if history:
+                messages.extend(history)
+            messages.append(LLMMessage(role="user", content=question))
 
-        seen_citations: dict[tuple[str, int, int], ChunkCitation] = {}
-
-        if ctx.retrieval_service is not None:
-            try:
-                budget = min(ctx.settings.retrieval_context_char_budget, 4000)
-                initial_search = ctx.retrieval_service.search(
-                    question,
-                    mode="hybrid",
-                    top_k=4,
-                    rerank=True,
-                    char_budget=budget,
-                    filters=RetrievalFilters(
-                        repository_id=str(ctx.repository_id),
-                        branch_id=str(ctx.branch_id) if ctx.branch_id else None,
-                        branch_name=ctx.branch_name,
-                    ),
-                )
-                if initial_search.results:
-                    has_full_chunks = all(
-                        hasattr(item, "file_path")
-                        and hasattr(item, "start_line")
-                        and hasattr(item, "end_line")
-                        and hasattr(item, "content")
-                        and hasattr(item, "chunk_id")
-                        for item in initial_search.results
+            if ctx.retrieval_service is not None:
+                try:
+                    budget = min(ctx.settings.retrieval_context_char_budget, 4000)
+                    initial_search = ctx.retrieval_service.search(
+                        question,
+                        mode="hybrid",
+                        top_k=4,
+                        rerank=True,
+                        char_budget=budget,
+                        filters=RetrievalFilters(
+                            repository_id=str(ctx.repository_id),
+                            branch_id=str(ctx.branch_id) if ctx.branch_id else None,
+                            branch_name=ctx.branch_name,
+                        ),
                     )
-                    if has_full_chunks:
-                        initial_assembled = assemble_context(
-                            list(initial_search.results),
-                            char_budget=budget,
-                            include_line_numbers=True,
-                            canonical_citations=True,
-                            redact_content=True,
+                    if initial_search.results:
+                        has_full_chunks = all(
+                            hasattr(item, "file_path")
+                            and hasattr(item, "start_line")
+                            and hasattr(item, "end_line")
+                            and hasattr(item, "content")
+                            and hasattr(item, "chunk_id")
+                            for item in initial_search.results
                         )
-                    else:
-                        initial_assembled = initial_search.assembled
+                        if has_full_chunks:
+                            initial_assembled = assemble_context(
+                                list(initial_search.results),
+                                char_budget=budget,
+                                include_line_numbers=True,
+                                canonical_citations=True,
+                                redact_content=True,
+                            )
+                        else:
+                            initial_assembled = initial_search.assembled
 
-                    for cite in initial_assembled.citations:
-                        seen_citations[(cite.file_path, cite.start_line, cite.end_line)] = cite
-                    state.retrieved_context = list(seen_citations.values())
-                    wrapped_ctx = wrap_untrusted_data(
-                        "initial_retrieval",
-                        initial_assembled.context_text,
+                        for cite in initial_assembled.citations:
+                            seen_citations[(cite.file_path, cite.start_line, cite.end_line)] = cite
+                        state.retrieved_context = list(seen_citations.values())
+                        wrapped_ctx = wrap_untrusted_data(
+                            "initial_retrieval",
+                            initial_assembled.context_text,
+                        )
+                        messages[-1] = LLMMessage(
+                            role="user",
+                            content=f"{question}\n\nInitial Grounded Context:\n{wrapped_ctx}",
+                        )
+                except Exception:  # noqa: BLE001
+                    logger.warning(
+                        "Initial retrieval seeding failed; continuing without seeded context",
+                        extra={"request_id": ctx.request_id},
+                        exc_info=True,
                     )
-                    messages[-1] = LLMMessage(
-                        role="user",
-                        content=f"{question}\n\nInitial Grounded Context:\n{wrapped_ctx}",
-                    )
-            except Exception:  # noqa: BLE001
-                logger.warning(
-                    "Initial retrieval seeding failed; continuing without seeded context",
-                    extra={"request_id": ctx.request_id},
-                    exc_info=True,
-                )
 
-        for step in range(1, self._max_steps + 1):
+            return {"messages": messages}
+
+        def reason_step(graph_state: _ReActGraphState) -> dict[str, Any]:
+            state = graph_state["agent_state"]
+            messages = graph_state["messages"]
+            seen_citations = graph_state["seen_citations"]
+
             if cancel_event is not None and cancel_event.is_set():
                 state.status = "cancelled"
                 state.final_response = self._partial_summary(
                     state, reason="Request was cancelled before completion."
                 )
-                emit("final", self._final_payload(state))
-                return state
+                return {"done": True, "pending_action": None}
 
             if state.tokens_used >= self._token_budget:
                 state.status = "budget_exceeded"
@@ -252,9 +268,21 @@ class ReadOnlyAgentOrchestrator:
                     state,
                     reason=f"Token budget ({self._token_budget}) reached before final synthesis.",
                 )
-                emit("final", self._final_payload(state))
-                return state
+                return {"done": True, "pending_action": None}
 
+            if state.steps_used >= self._max_steps:
+                state.status = "max_steps_exceeded"
+                state.confidence = "low"
+                state.final_response = self._partial_summary(
+                    state,
+                    reason=(
+                        f"Maximum reasoning steps ({self._max_steps}) reached "
+                        "before final synthesis."
+                    ),
+                )
+                return {"done": True, "pending_action": None}
+
+            step = state.steps_used + 1
             state.steps_used = step
             emit("status", {"stage": "reasoning", "step": step, "max_steps": self._max_steps})
 
@@ -269,8 +297,8 @@ class ReadOnlyAgentOrchestrator:
                 state.final_response = self._partial_summary(
                     state, reason="Request was cancelled before completion."
                 )
-                emit("final", self._final_payload(state))
-                return state
+                return {"done": True, "pending_action": None}
+
             state.tokens_used += llm_resp.total_tokens
 
             if cancel_event is not None and cancel_event.is_set():
@@ -278,8 +306,7 @@ class ReadOnlyAgentOrchestrator:
                 state.final_response = self._partial_summary(
                     state, reason="Request was cancelled before completion."
                 )
-                emit("final", self._final_payload(state))
-                return state
+                return {"done": True, "pending_action": None}
 
             if state.tokens_used > self._token_budget:
                 state.status = "budget_exceeded"
@@ -287,20 +314,17 @@ class ReadOnlyAgentOrchestrator:
                     state,
                     reason=f"Token budget ({self._token_budget}) exceeded during reasoning.",
                 )
-                emit("final", self._final_payload(state))
-                return state
+                return {"done": True, "pending_action": None}
 
             parsed = _extract_json_action(llm_resp.content)
             if parsed is None:
-                # Treat plain-text LLM response as final answer.
                 emit("status", {"stage": "synthesizing", "step": step})
                 state.final_response = self._ensure_confidence_note(
                     llm_resp.content.strip(), has_citations=bool(seen_citations)
                 )
                 state.confidence = "medium" if seen_citations else "low"
                 state.status = "completed"
-                emit("final", self._final_payload(state))
-                return state
+                return {"done": True, "pending_action": None}
 
             if "final_answer" in parsed:
                 emit("status", {"stage": "synthesizing", "step": step})
@@ -316,15 +340,9 @@ class ReadOnlyAgentOrchestrator:
                     raw_answer, has_citations=bool(seen_citations)
                 )
                 state.status = "completed"
-                emit("final", self._final_payload(state))
-                return state
+                return {"done": True, "pending_action": None}
 
             action = str(parsed.get("action") or "").strip()
-            action_input = parsed.get("action_input")
-            if not isinstance(action_input, dict):
-                action_input = {}
-            thought = str(parsed.get("thought") or "").strip()
-
             if not action:
                 emit("status", {"stage": "synthesizing", "step": step})
                 state.final_response = self._ensure_confidence_note(
@@ -332,8 +350,40 @@ class ReadOnlyAgentOrchestrator:
                 )
                 state.confidence = "low"
                 state.status = "completed"
-                emit("final", self._final_payload(state))
-                return state
+                return {"done": True, "pending_action": None}
+
+            action_input = parsed.get("action_input")
+            if not isinstance(action_input, dict):
+                action_input = {}
+            thought = str(parsed.get("thought") or "").strip()
+
+            return {
+                "done": False,
+                "pending_action": {
+                    "step": step,
+                    "action": action,
+                    "action_input": action_input,
+                    "thought": thought,
+                    "raw_content": llm_resp.content,
+                },
+            }
+
+        def route_after_reason(
+            graph_state: _ReActGraphState,
+        ) -> Literal["execute_tool", "finalize"]:
+            return "finalize" if graph_state["done"] else "execute_tool"
+
+        def execute_tool(graph_state: _ReActGraphState) -> dict[str, Any]:
+            state = graph_state["agent_state"]
+            messages = graph_state["messages"]
+            seen_citations = graph_state["seen_citations"]
+            pending = graph_state["pending_action"] or {}
+
+            step = int(pending["step"])
+            action = str(pending["action"])
+            action_input = dict(pending["action_input"])
+            thought = str(pending["thought"])
+            raw_content = str(pending["raw_content"])
 
             stage = "retrieving" if action in {"search_code", "search_web"} else "reading"
             emit("status", {"stage": stage, "step": step, "tool_name": action})
@@ -386,7 +436,7 @@ class ReadOnlyAgentOrchestrator:
                 },
             )
 
-            messages.append(LLMMessage(role="assistant", content=llm_resp.content))
+            messages.append(LLMMessage(role="assistant", content=raw_content))
             wrapped_obs = wrap_untrusted_data(tool_result.tool_name, obs_text)
             messages.append(
                 LLMMessage(
@@ -394,15 +444,77 @@ class ReadOnlyAgentOrchestrator:
                     content=f"OBSERVATION [{tool_result.tool_name}]:\n{wrapped_obs}",
                 )
             )
+            return {"messages": messages, "pending_action": None}
 
-        state.status = "max_steps_exceeded"
-        state.confidence = "low"
-        state.final_response = self._partial_summary(
-            state,
-            reason=f"Maximum reasoning steps ({self._max_steps}) reached before final synthesis.",
+        def finalize(graph_state: _ReActGraphState) -> dict[str, Any]:
+            state = graph_state["agent_state"]
+            emit("final", self._final_payload(state))
+            return {"done": True}
+
+        builder = StateGraph(_ReActGraphState)
+        builder.add_node("seed_retrieval", seed_retrieval)
+        builder.add_node("reason_step", reason_step)
+        builder.add_node("execute_tool", execute_tool)
+        builder.add_node("finalize", finalize)
+
+        builder.add_edge(START, "seed_retrieval")
+        builder.add_edge("seed_retrieval", "reason_step")
+        builder.add_conditional_edges(
+            "reason_step",
+            route_after_reason,
+            {"execute_tool": "execute_tool", "finalize": "finalize"},
         )
-        emit("final", self._final_payload(state))
-        return state
+        builder.add_edge("execute_tool", "reason_step")
+        builder.add_edge("finalize", END)
+        return builder.compile()
+
+    def run(
+        self,
+        question: str,
+        ctx: ToolExecutionContext,
+        *,
+        history: list[LLMMessage] | None = None,
+        cancel_event: threading.Event | None = None,
+        on_event: Callable[[AgentStreamEvent], None] | None = None,
+    ) -> AgentState:
+        """Run the bounded LangGraph ReAct loop and return final `AgentState`."""
+        state = AgentState(
+            request_id=ctx.request_id,
+            user_request=question,
+            plan=[
+                "Inspect indexed codebase with read-only search and file tools",
+                "Verify symbol names, file paths, and line ranges",
+                "Synthesize grounded answer with citations and confidence",
+            ],
+        )
+
+        def emit(
+            event: Literal["status", "plan", "tool_call", "observation", "final", "error"],
+            data: dict[str, Any],
+        ) -> None:
+            if on_event is not None:
+                on_event(AgentStreamEvent(event=event, data=data))
+
+        compiled = self._build_run_graph(
+            ctx=ctx,
+            history=history,
+            cancel_event=cancel_event,
+            emit=emit,
+        )
+        initial_state: _ReActGraphState = {
+            "question": question,
+            "messages": [],
+            "agent_state": state,
+            "seen_citations": {},
+            "pending_action": None,
+            "done": False,
+        }
+        recursion_limit = max(25, self._max_steps * 3 + 10)
+        final_graph_state = compiled.invoke(
+            initial_state,
+            config={"recursion_limit": recursion_limit},
+        )
+        return final_graph_state["agent_state"]
 
     def _generate_interruptible(
         self,

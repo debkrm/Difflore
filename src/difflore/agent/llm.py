@@ -1,4 +1,4 @@
-"""LLM adapter interface and local/hosted provider implementations."""
+"""LangChain-backed LLM adapter interface and local/hosted provider implementations."""
 
 from __future__ import annotations
 
@@ -6,16 +6,25 @@ import inspect
 import json
 import re
 import time
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any, Literal, Protocol
 
 import httpx
+from langchain_anthropic import ChatAnthropic
+from langchain_core.language_models.chat_models import BaseChatModel
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
+from langchain_google_genai import ChatGoogleGenerativeAI
+from langchain_groq import ChatGroq
+from langchain_ollama import ChatOllama
+from langchain_openai import ChatOpenAI
 
 from difflore.core.config import Settings, get_settings
 from difflore.core.errors import ServiceUnavailableError, ValidationError
 from difflore.core.logging import redact_secrets
 
 _RETRYABLE_STATUS_CODES = frozenset({429, 500, 502, 503, 504})
+_CITATION_LINE_RE = re.compile(r"\[([^\[\]]+@[^\[\]]+:[^\[\]]+#L\d+-L\d+)\]")
 
 
 def estimate_tokens(text: str) -> int:
@@ -83,103 +92,298 @@ def _parse_retry_after(header_value: str | None, *, cap_seconds: float = 10.0) -
     return min(delay, cap_seconds)
 
 
-def _post_json_with_retries(
-    *,
-    provider: str,
-    model: str,
-    url: str,
-    payload: dict[str, object],
-    headers: dict[str, str] | None = None,
-    timeout_seconds: float = 60.0,
-    client: httpx.Client | None = None,
-    max_retries: int = 2,
-    retry_backoff_seconds: float = 0.25,
-) -> tuple[dict[str, Any], int, float]:
-    """POST JSON payload with bounded retries for 429/5xx/timeouts and secret-safe errors."""
-    attempts = max(0, max_retries) + 1
-    t0 = time.perf_counter()
+def _to_langchain_messages(messages: list[LLMMessage]) -> list[BaseMessage]:
+    """Convert Difflore `LLMMessage` objects into LangChain message instances."""
+    converted: list[BaseMessage] = []
+    for msg in messages:
+        if msg.role == "system":
+            converted.append(SystemMessage(content=msg.content))
+        elif msg.role == "assistant":
+            converted.append(AIMessage(content=msg.content))
+        else:
+            converted.append(HumanMessage(content=msg.content))
+    return converted
 
-    def _send(http_client: httpx.Client) -> httpx.Response:
-        return http_client.post(url, json=payload, headers=headers)
 
-    for attempt in range(attempts):
-        try:
-            if client is not None:
-                resp = _send(client)
-            else:
-                with httpx.Client(timeout=timeout_seconds) as owned_client:
-                    resp = _send(owned_client)
-            resp.raise_for_status()
-            data = resp.json()
-            latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
-            return dict(data), attempt, latency_ms
-        except httpx.HTTPStatusError as exc:
-            status_code = exc.response.status_code
-            is_retryable = status_code in _RETRYABLE_STATUS_CODES
-            if is_retryable and attempt < attempts - 1:
-                retry_after = _parse_retry_after(exc.response.headers.get("Retry-After"))
-                delay = (
-                    retry_after
-                    if retry_after is not None
-                    else min(retry_backoff_seconds * (2**attempt), 5.0)
+def _extract_ai_text(ai_message: AIMessage) -> str:
+    """Extract normalized assistant text from a LangChain `AIMessage`."""
+    text_attr = getattr(ai_message, "text", None)
+    if isinstance(text_attr, str) and text_attr:
+        return text_attr
+    content = ai_message.content
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts: list[str] = []
+        for item in content:
+            if isinstance(item, str):
+                parts.append(item)
+            elif isinstance(item, dict):
+                if item.get("thought") is True or item.get("type") == "thinking":
+                    continue
+                if "text" in item and item["text"]:
+                    parts.append(str(item["text"]))
+        return "".join(parts)
+    return str(content or "")
+
+
+def _iter_exception_chain(exc: BaseException) -> Iterable[BaseException]:
+    seen: set[int] = set()
+    cur: BaseException | None = exc
+    while cur is not None and id(cur) not in seen:
+        seen.add(id(cur))
+        yield cur
+        cur = cur.__cause__ or cur.__context__
+
+
+def _classify_provider_error(
+    exc: BaseException,
+) -> tuple[bool, int | None, float | None, str, str]:
+    """Return `(retryable, status_code, retry_after, error_type, detail)` from SDK errors."""
+    is_timeout = False
+    is_transport = False
+    status_code: int | None = None
+    retry_after: float | None = None
+    response_detail = ""
+
+    for err in _iter_exception_chain(exc):
+        cls_names = {cls.__name__.lower() for cls in type(err).__mro__}
+        if isinstance(err, (httpx.TimeoutException, TimeoutError)) or any(
+            "timeout" in cname for cname in cls_names
+        ):
+            is_timeout = True
+        if isinstance(err, httpx.TransportError) or (
+            ("transporterror" in cls_names or any("connection" in cname for cname in cls_names))
+            and status_code is None
+        ):
+            is_transport = True
+
+        if status_code is None:
+            raw_code = getattr(err, "status_code", None)
+            if raw_code is None:
+                raw_code = getattr(err, "code", None)
+            if isinstance(raw_code, int) and raw_code > 0:
+                status_code = raw_code
+
+        resp = getattr(err, "response", None)
+        if resp is not None:
+            if status_code is None:
+                resp_code = getattr(resp, "status_code", None)
+                if isinstance(resp_code, int):
+                    status_code = resp_code
+            if retry_after is None:
+                headers = getattr(resp, "headers", None)
+                if headers is not None and hasattr(headers, "get"):
+                    retry_after = _parse_retry_after(headers.get("Retry-After"))
+            if not response_detail:
+                raw_text = getattr(resp, "text", None)
+                if isinstance(raw_text, str) and raw_text.strip():
+                    response_detail = redact_secrets(raw_text[:300])
+
+    if is_timeout:
+        return True, status_code, retry_after, "timeout", response_detail
+    if status_code is not None:
+        err_type = "rate_limit" if status_code == 429 else "http_error"
+        return (
+            status_code in _RETRYABLE_STATUS_CODES,
+            status_code,
+            retry_after,
+            err_type,
+            response_detail,
+        )
+    if is_transport:
+        return True, None, retry_after, "transport_error", response_detail
+    return False, None, retry_after, "http_error", response_detail
+
+
+def _build_anthropic_http_client(client: httpx.Client | None) -> Any:
+    """Adapt `httpx.Client` only when the installed Anthropic SDK requires `httpx2`."""
+    if client is None or getattr(client, "_transport", None) is None:
+        return None
+    try:
+        import httpx2
+    except ImportError:
+        return client
+
+    base_transport = client._transport
+
+    class _HttpxToHttpx2Transport(httpx2.BaseTransport):
+        def handle_request(self, request: httpx2.Request) -> httpx2.Response:
+            bridged_req = httpx.Request(
+                request.method,
+                str(request.url),
+                headers=list(request.headers.raw),
+                content=request.content,
+            )
+            bridged_resp = base_transport.handle_request(bridged_req)
+            return httpx2.Response(
+                bridged_resp.status_code,
+                headers=list(bridged_resp.headers.raw),
+                content=bridged_resp.read(),
+            )
+
+    return httpx2.Client(transport=_HttpxToHttpx2Transport())
+
+
+def _strip_gemini_api_version(base_url: str) -> str:
+    cleaned = base_url.rstrip("/")
+    for suffix in ("/v1beta", "/v1"):
+        if cleaned.endswith(suffix):
+            return cleaned[: -len(suffix)]
+    return cleaned
+
+
+class LangChainChatModelAdapter:
+    """Shared adapter bridging any LangChain `BaseChatModel` to `LLMAdapter`."""
+
+    def __init__(
+        self,
+        *,
+        provider: str,
+        model: str,
+        chat_model: BaseChatModel,
+        base_url: str | None = None,
+        max_retries: int = 2,
+        retry_backoff_seconds: float = 0.25,
+    ) -> None:
+        self._provider = provider.strip().lower()
+        self._model = model
+        self._chat_model = chat_model
+        self._base_url = base_url.rstrip("/") if base_url else None
+        self._max_retries = max_retries
+        self._retry_backoff_seconds = retry_backoff_seconds
+
+    @property
+    def provider_name(self) -> str:
+        return self._provider
+
+    @property
+    def model_name(self) -> str:
+        return self._model
+
+    @property
+    def chat_model(self) -> BaseChatModel:
+        return self._chat_model
+
+    def _prepare_model_and_kwargs(
+        self,
+        *,
+        max_tokens: int,
+        temperature: float,
+        json_mode: bool,
+    ) -> tuple[BaseChatModel, dict[str, Any]]:
+        """Return per-call chat model instance and `invoke()` keyword arguments."""
+        del max_tokens, temperature, json_mode
+        return self._chat_model, {}
+
+    def generate(
+        self,
+        messages: list[LLMMessage],
+        *,
+        max_tokens: int = 1024,
+        temperature: float = 0.1,
+        json_mode: bool = False,
+    ) -> LLMResponse:
+        """Invoke the LangChain chat model with bounded retries and secret-safe errors."""
+        lc_messages = _to_langchain_messages(messages)
+        prompt_fallback = sum(estimate_tokens(m.content) for m in messages)
+        attempts = max(0, self._max_retries) + 1
+        t0 = time.perf_counter()
+
+        for attempt in range(attempts):
+            try:
+                model_call, invoke_kwargs = self._prepare_model_and_kwargs(
+                    max_tokens=max_tokens,
+                    temperature=temperature,
+                    json_mode=json_mode,
                 )
-                if delay > 0:
-                    time.sleep(delay)
-                continue
-            detail = redact_secrets(exc.response.text[:300]) if exc.response is not None else ""
-            err_type = "rate_limit" if status_code == 429 else "http_error"
-            msg = redact_secrets(f"{provider} request failed: {exc}")
-            if detail:
-                msg = f"{msg} — {detail}"
-            raise ServiceUnavailableError(
-                msg,
-                details={
-                    "provider": provider.lower(),
-                    "model": model,
+                raw_result = model_call.invoke(lc_messages, **invoke_kwargs)
+                ai_msg = (
+                    raw_result
+                    if isinstance(raw_result, AIMessage)
+                    else AIMessage(content=str(raw_result))
+                )
+                latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+                content = _extract_ai_text(ai_msg)
+
+                usage = getattr(ai_msg, "usage_metadata", None) or {}
+                resp_meta = getattr(ai_msg, "response_metadata", None) or {}
+                token_usage = resp_meta.get("token_usage") or {}
+
+                prompt_tokens = int(
+                    usage.get("input_tokens")
+                    or token_usage.get("prompt_tokens")
+                    or token_usage.get("input_tokens")
+                    or prompt_fallback
+                )
+                completion_tokens = int(
+                    usage.get("output_tokens")
+                    or token_usage.get("completion_tokens")
+                    or token_usage.get("output_tokens")
+                    or estimate_tokens(content)
+                )
+                model_version = str(
+                    resp_meta.get("model_name") or resp_meta.get("model") or self._model
+                )
+                finish_raw = (
+                    resp_meta.get("finish_reason")
+                    or resp_meta.get("stop_reason")
+                    or resp_meta.get("done_reason")
+                )
+                finish_reason = str(finish_raw) if finish_raw else None
+
+                return LLMResponse(
+                    content=content,
+                    prompt_tokens=prompt_tokens,
+                    completion_tokens=completion_tokens,
+                    model=self._model,
+                    provider=self._provider,
+                    latency_ms=latency_ms,
+                    retries=attempt,
+                    model_version=model_version,
+                    finish_reason=finish_reason,
+                )
+            except ServiceUnavailableError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                retryable, status_code, retry_after, err_type, detail = _classify_provider_error(
+                    exc
+                )
+                if retryable and attempt < attempts - 1:
+                    delay = (
+                        retry_after
+                        if retry_after is not None
+                        else min(self._retry_backoff_seconds * (2**attempt), 5.0)
+                    )
+                    if delay > 0:
+                        time.sleep(delay)
+                    continue
+
+                if err_type == "timeout":
+                    msg = redact_secrets(f"{self._provider} request timed out: {exc}")
+                else:
+                    msg = redact_secrets(f"{self._provider} request failed: {exc}")
+                    if detail and detail not in msg:
+                        msg = f"{msg} — {detail}"
+
+                details: dict[str, Any] = {
+                    "provider": self._provider,
+                    "model": self._model,
                     "error_type": err_type,
-                    "status_code": status_code,
                     "retries": attempt,
-                },
-            ) from exc
-        except httpx.TimeoutException as exc:
-            if attempt < attempts - 1:
-                delay = min(retry_backoff_seconds * (2**attempt), 5.0)
-                if delay > 0:
-                    time.sleep(delay)
-                continue
-            raise ServiceUnavailableError(
-                redact_secrets(f"{provider} request timed out: {exc}"),
-                details={
-                    "provider": provider.lower(),
-                    "model": model,
-                    "error_type": "timeout",
-                    "retries": attempt,
-                },
-            ) from exc
-        except httpx.HTTPError as exc:
-            if attempt < attempts - 1:
-                delay = min(retry_backoff_seconds * (2**attempt), 5.0)
-                if delay > 0:
-                    time.sleep(delay)
-                continue
-            raise ServiceUnavailableError(
-                redact_secrets(f"{provider} request failed: {exc}"),
-                details={
-                    "provider": provider.lower(),
-                    "model": model,
-                    "error_type": "transport_error",
-                    "retries": attempt,
-                },
-            ) from exc
+                }
+                if status_code is not None:
+                    details["status_code"] = status_code
+                raise ServiceUnavailableError(msg, details=details) from exc
 
-    raise ServiceUnavailableError(
-        f"{provider} request failed after {attempts} attempts",
-        details={"provider": provider.lower(), "model": model, "error_type": "exhausted"},
-    )
+        raise ServiceUnavailableError(
+            f"{self._provider} request failed after {attempts} attempts",
+            details={"provider": self._provider, "model": self._model, "error_type": "exhausted"},
+        )
 
 
-class OllamaLLMAdapter:
-    """Local Ollama-compatible chat completion adapter (free-build default)."""
+class OllamaLLMAdapter(LangChainChatModelAdapter):
+    """Local Ollama-compatible chat completion adapter backed by LangChain `ChatOllama`."""
 
     def __init__(
         self,
@@ -190,73 +394,49 @@ class OllamaLLMAdapter:
         client: httpx.Client | None = None,
         max_retries: int = 2,
         retry_backoff_seconds: float = 0.25,
+        chat_model: BaseChatModel | None = None,
     ) -> None:
-        self._base_url = base_url.rstrip("/")
-        self._model = model
-        self._timeout = timeout_seconds
-        self._client = client
-        self._max_retries = max_retries
-        self._retry_backoff_seconds = retry_backoff_seconds
-
-    @property
-    def provider_name(self) -> str:
-        return "ollama"
-
-    @property
-    def model_name(self) -> str:
-        return self._model
-
-    def generate(
-        self,
-        messages: list[LLMMessage],
-        *,
-        max_tokens: int = 1024,
-        temperature: float = 0.1,
-        json_mode: bool = False,
-    ) -> LLMResponse:
-        payload: dict[str, object] = {
-            "model": self._model,
-            "messages": [{"role": m.role, "content": m.content} for m in messages],
-            "stream": False,
-            "options": {
-                "num_predict": max_tokens,
-                "temperature": temperature,
-            },
-        }
-        if json_mode:
-            payload["format"] = "json"
-
-        data, retries, latency_ms = _post_json_with_retries(
-            provider="Ollama",
-            model=self._model,
-            url=f"{self._base_url}/api/chat",
-            payload=payload,
-            timeout_seconds=self._timeout,
-            client=self._client,
-            max_retries=self._max_retries,
-            retry_backoff_seconds=self._retry_backoff_seconds,
-        )
-
-        content = str((data.get("message") or {}).get("content", "")).strip()
-        prompt_tokens = int(
-            data.get("prompt_eval_count") or sum(estimate_tokens(m.content) for m in messages)
-        )
-        completion_tokens = int(data.get("eval_count") or estimate_tokens(content))
-        return LLMResponse(
-            content=content,
-            prompt_tokens=prompt_tokens,
-            completion_tokens=completion_tokens,
-            model=self._model,
+        cleaned_url = base_url.rstrip("/")
+        if chat_model is None:
+            client_kwargs: dict[str, Any] = {"timeout": timeout_seconds}
+            if client is not None and getattr(client, "_transport", None) is not None:
+                client_kwargs["transport"] = client._transport
+            chat_model = ChatOllama(
+                model=model,
+                base_url=cleaned_url,
+                validate_model_on_init=False,
+                client_kwargs=client_kwargs,
+            )
+        super().__init__(
             provider="ollama",
-            latency_ms=latency_ms,
-            retries=retries,
-            model_version=str(data.get("model") or self._model),
-            finish_reason=str(data["done_reason"]) if data.get("done_reason") else None,
+            model=model,
+            chat_model=chat_model,
+            base_url=cleaned_url,
+            max_retries=max_retries,
+            retry_backoff_seconds=retry_backoff_seconds,
         )
 
+    def _prepare_model_and_kwargs(
+        self,
+        *,
+        max_tokens: int,
+        temperature: float,
+        json_mode: bool,
+    ) -> tuple[BaseChatModel, dict[str, Any]]:
+        if isinstance(self._chat_model, ChatOllama):
+            cloned = self._chat_model.model_copy(
+                update={
+                    "num_predict": max_tokens,
+                    "temperature": temperature,
+                    "format": "json" if json_mode else None,
+                }
+            )
+            return cloned, {}
+        return self._chat_model, {}
 
-class OpenAILLMAdapter:
-    """Optional OpenAI-compatible chat completion adapter."""
+
+class OpenAILLMAdapter(LangChainChatModelAdapter):
+    """Hosted OpenAI-compatible chat completion adapter backed by LangChain `ChatOpenAI`."""
 
     def __init__(
         self,
@@ -269,80 +449,59 @@ class OpenAILLMAdapter:
         provider: str = "openai",
         max_retries: int = 2,
         retry_backoff_seconds: float = 0.25,
+        chat_model: BaseChatModel | None = None,
     ) -> None:
-        self._api_key = api_key
-        self._model = model
-        self._base_url = base_url.rstrip("/")
-        self._timeout = timeout_seconds
-        self._client = client
-        self._provider = provider
-        self._max_retries = max_retries
-        self._retry_backoff_seconds = retry_backoff_seconds
+        cleaned_url = base_url.rstrip("/")
+        if chat_model is None:
+            chat_model = ChatOpenAI(
+                model=model,
+                openai_api_key=api_key,
+                openai_api_base=cleaned_url,
+                request_timeout=timeout_seconds,
+                max_retries=0,
+                http_client=client,
+            )
+        super().__init__(
+            provider=provider,
+            model=model,
+            chat_model=chat_model,
+            base_url=cleaned_url,
+            max_retries=max_retries,
+            retry_backoff_seconds=retry_backoff_seconds,
+        )
 
-    @property
-    def provider_name(self) -> str:
-        return self._provider
-
-    @property
-    def model_name(self) -> str:
-        return self._model
-
-    def generate(
+    def _prepare_model_and_kwargs(
         self,
-        messages: list[LLMMessage],
         *,
-        max_tokens: int = 1024,
-        temperature: float = 0.1,
-        json_mode: bool = False,
-    ) -> LLMResponse:
-        headers = {"Authorization": f"Bearer {self._api_key}"}
-        payload: dict[str, object] = {
-            "model": self._model,
-            "messages": [{"role": m.role, "content": m.content} for m in messages],
-            "max_tokens": max_tokens,
-            "temperature": temperature,
-        }
-        if json_mode:
-            payload["response_format"] = {"type": "json_object"}
-
-        data, retries, latency_ms = _post_json_with_retries(
-            provider=self._provider.capitalize(),
-            model=self._model,
-            url=f"{self._base_url}/chat/completions",
-            payload=payload,
-            headers=headers,
-            timeout_seconds=self._timeout,
-            client=self._client,
-            max_retries=self._max_retries,
-            retry_backoff_seconds=self._retry_backoff_seconds,
-        )
-
-        choices = data.get("choices") or []
-        first_choice = choices[0] if choices and isinstance(choices[0], dict) else {}
-        content = str((first_choice.get("message") or {}).get("content") or "").strip()
-        usage = data.get("usage") or {}
-        prompt_tokens = int(
-            usage.get("prompt_tokens") or sum(estimate_tokens(m.content) for m in messages)
-        )
-        completion_tokens = int(usage.get("completion_tokens") or estimate_tokens(content))
-        finish_reason = (
-            str(first_choice["finish_reason"]) if first_choice.get("finish_reason") else None
-        )
-        return LLMResponse(
-            content=content,
-            prompt_tokens=prompt_tokens,
-            completion_tokens=completion_tokens,
-            model=self._model,
-            provider=self._provider,
-            latency_ms=latency_ms,
-            retries=retries,
-            model_version=str(data.get("model") or self._model),
-            finish_reason=finish_reason,
-        )
+        max_tokens: int,
+        temperature: float,
+        json_mode: bool,
+    ) -> tuple[BaseChatModel, dict[str, Any]]:
+        if isinstance(self._chat_model, ChatOpenAI):
+            kwargs: dict[str, Any] = {"max_tokens": max_tokens, "temperature": temperature}
+            if json_mode:
+                kwargs["response_format"] = {"type": "json_object"}
+            return self._chat_model, kwargs
+        return self._chat_model, {}
 
 
-class GroqLLMAdapter(OpenAILLMAdapter):
-    """Hosted Groq inference adapter via Groq's OpenAI-compatible Chat Completions API."""
+class _TelemetryChatGroq(ChatGroq):
+    """Preserve served `model` identifier from Groq responses in `response_metadata`."""
+
+    def _create_chat_result(self, response: Any, params: dict[str, Any]) -> Any:
+        result = super()._create_chat_result(response, params)
+        served_model = (
+            response.get("model")
+            if isinstance(response, dict)
+            else getattr(response, "model", None)
+        )
+        if served_model and result.llm_output is not None:
+            result.llm_output["model_name"] = str(served_model)
+        return result
+
+
+class GroqLLMAdapter(LangChainChatModelAdapter):
+    """Hosted Groq chat completion adapter backed by LangChain `ChatGroq`."""
 
     def __init__(
         self,
@@ -354,21 +513,45 @@ class GroqLLMAdapter(OpenAILLMAdapter):
         client: httpx.Client | None = None,
         max_retries: int = 2,
         retry_backoff_seconds: float = 0.25,
+        chat_model: BaseChatModel | None = None,
     ) -> None:
+        cleaned_url = base_url.rstrip("/")
+        if chat_model is None:
+            groq_base = cleaned_url.removesuffix("/openai/v1")
+            chat_model = _TelemetryChatGroq(
+                model=model,
+                groq_api_key=api_key,
+                groq_api_base=groq_base,
+                request_timeout=timeout_seconds,
+                max_retries=0,
+                http_client=client,
+            )
         super().__init__(
-            api_key=api_key,
-            model=model,
-            base_url=base_url,
-            timeout_seconds=timeout_seconds,
-            client=client,
             provider="groq",
+            model=model,
+            chat_model=chat_model,
+            base_url=cleaned_url,
             max_retries=max_retries,
             retry_backoff_seconds=retry_backoff_seconds,
         )
 
+    def _prepare_model_and_kwargs(
+        self,
+        *,
+        max_tokens: int,
+        temperature: float,
+        json_mode: bool,
+    ) -> tuple[BaseChatModel, dict[str, Any]]:
+        if isinstance(self._chat_model, ChatGroq):
+            kwargs: dict[str, Any] = {"max_tokens": max_tokens, "temperature": temperature}
+            if json_mode:
+                kwargs["response_format"] = {"type": "json_object"}
+            return self._chat_model, kwargs
+        return self._chat_model, {}
 
-class GeminiLLMAdapter:
-    """Hosted Google Gemini adapter via the official Gemini REST generateContent API."""
+
+class GeminiLLMAdapter(LangChainChatModelAdapter):
+    """Hosted Gemini chat completion adapter backed by LangChain `ChatGoogleGenerativeAI`."""
 
     def __init__(
         self,
@@ -380,199 +563,94 @@ class GeminiLLMAdapter:
         client: httpx.Client | None = None,
         max_retries: int = 2,
         retry_backoff_seconds: float = 0.25,
+        chat_model: BaseChatModel | None = None,
     ) -> None:
-        self._api_key = api_key
-        self._model = model
-        self._base_url = base_url.rstrip("/")
-        self._timeout = timeout_seconds
-        self._client = client
-        self._max_retries = max_retries
-        self._retry_backoff_seconds = retry_backoff_seconds
-
-    @property
-    def provider_name(self) -> str:
-        return "gemini"
-
-    @property
-    def model_name(self) -> str:
-        return self._model
-
-    def generate(
-        self,
-        messages: list[LLMMessage],
-        *,
-        max_tokens: int = 1024,
-        temperature: float = 0.1,
-        json_mode: bool = False,
-    ) -> LLMResponse:
-        system_parts = [m.content for m in messages if m.role == "system" and m.content]
-        contents = [
-            {
-                "role": "model" if m.role == "assistant" else "user",
-                "parts": [{"text": m.content}],
-            }
-            for m in messages
-            if m.role != "system"
-        ]
-        if not contents:
-            contents = [{"role": "user", "parts": [{"text": " "}]}]
-
-        generation_config: dict[str, object] = {
-            "temperature": temperature,
-            "maxOutputTokens": max_tokens,
-        }
-        if json_mode:
-            generation_config["responseMimeType"] = "application/json"
-
-        payload: dict[str, object] = {
-            "contents": contents,
-            "generationConfig": generation_config,
-        }
-        if system_parts:
-            payload["system_instruction"] = {"parts": [{"text": "\n\n".join(system_parts)}]}
-
-        headers = {"x-goog-api-key": self._api_key}
-        model_path = self._model.removeprefix("models/")
-        url = f"{self._base_url}/models/{model_path}:generateContent"
-
-        data, retries, latency_ms = _post_json_with_retries(
-            provider="Gemini",
-            model=self._model,
-            url=url,
-            payload=payload,
-            headers=headers,
-            timeout_seconds=self._timeout,
-            client=self._client,
-            max_retries=self._max_retries,
-            retry_backoff_seconds=self._retry_backoff_seconds,
-        )
-
-        candidates = data.get("candidates") or []
-        first_candidate = candidates[0] if candidates and isinstance(candidates[0], dict) else {}
-        parts = (first_candidate.get("content") or {}).get("parts") or []
-        text_chunks = [
-            str(p.get("text", ""))
-            for p in parts
-            if isinstance(p, dict) and not p.get("thought") and p.get("text")
-        ]
-        content = "".join(text_chunks).strip()
-
-        usage = data.get("usageMetadata") or {}
-        prompt_tokens = int(
-            usage.get("promptTokenCount") or sum(estimate_tokens(m.content) for m in messages)
-        )
-        completion_tokens = int(usage.get("candidatesTokenCount") or estimate_tokens(content))
-        finish_reason = (
-            str(first_candidate["finishReason"]) if first_candidate.get("finishReason") else None
-        )
-        return LLMResponse(
-            content=content,
-            prompt_tokens=prompt_tokens,
-            completion_tokens=completion_tokens,
-            model=self._model,
+        cleaned_url = base_url.rstrip("/")
+        if chat_model is None:
+            client_args: dict[str, Any] | None = None
+            if client is not None and getattr(client, "_transport", None) is not None:
+                client_args = {"transport": client._transport}
+            chat_model = ChatGoogleGenerativeAI(
+                model=model,
+                google_api_key=api_key,
+                base_url=_strip_gemini_api_version(cleaned_url),
+                timeout=timeout_seconds,
+                max_retries=0,
+                client_args=client_args,
+            )
+        super().__init__(
             provider="gemini",
-            latency_ms=latency_ms,
-            retries=retries,
-            model_version=str(data.get("modelVersion") or self._model),
-            finish_reason=finish_reason,
+            model=model,
+            chat_model=chat_model,
+            base_url=cleaned_url,
+            max_retries=max_retries,
+            retry_backoff_seconds=retry_backoff_seconds,
         )
 
+    def _prepare_model_and_kwargs(
+        self,
+        *,
+        max_tokens: int,
+        temperature: float,
+        json_mode: bool,
+    ) -> tuple[BaseChatModel, dict[str, Any]]:
+        if isinstance(self._chat_model, ChatGoogleGenerativeAI):
+            kwargs: dict[str, Any] = {
+                "max_output_tokens": max_tokens,
+                "temperature": temperature,
+            }
+            if json_mode:
+                kwargs["response_mime_type"] = "application/json"
+            return self._chat_model, kwargs
+        return self._chat_model, {}
 
-class AnthropicLLMAdapter:
-    """Optional Anthropic-compatible messages adapter."""
+
+class AnthropicLLMAdapter(LangChainChatModelAdapter):
+    """Hosted Anthropic Messages adapter backed by LangChain `ChatAnthropic`."""
 
     def __init__(
         self,
         *,
         api_key: str,
-        model: str = "claude-3-5-sonnet-latest",
+        model: str = "claude-sonnet-4-6",
         base_url: str = "https://api.anthropic.com/v1",
         timeout_seconds: float = 60.0,
         client: httpx.Client | None = None,
         max_retries: int = 2,
         retry_backoff_seconds: float = 0.25,
+        chat_model: BaseChatModel | None = None,
     ) -> None:
-        self._api_key = api_key
-        self._model = model
-        self._base_url = base_url.rstrip("/")
-        self._timeout = timeout_seconds
-        self._client = client
-        self._max_retries = max_retries
-        self._retry_backoff_seconds = retry_backoff_seconds
-
-    @property
-    def provider_name(self) -> str:
-        return "anthropic"
-
-    @property
-    def model_name(self) -> str:
-        return self._model
-
-    def generate(
-        self,
-        messages: list[LLMMessage],
-        *,
-        max_tokens: int = 1024,
-        temperature: float = 0.1,
-        json_mode: bool = False,
-    ) -> LLMResponse:
-        del (
-            json_mode
-        )  # Anthropic messages endpoint uses prompt/tool conventions rather than response_format.
-        system_parts = [m.content for m in messages if m.role == "system"]
-        chat_messages = [
-            {"role": m.role, "content": m.content} for m in messages if m.role != "system"
-        ]
-        headers = {
-            "x-api-key": self._api_key,
-            "anthropic-version": "2023-06-01",
-        }
-        payload: dict[str, object] = {
-            "model": self._model,
-            "messages": chat_messages,
-            "max_tokens": max_tokens,
-            "temperature": temperature,
-        }
-        if system_parts:
-            payload["system"] = "\n\n".join(system_parts)
-
-        data, retries, latency_ms = _post_json_with_retries(
-            provider="Anthropic",
-            model=self._model,
-            url=f"{self._base_url}/messages",
-            payload=payload,
-            headers=headers,
-            timeout_seconds=self._timeout,
-            client=self._client,
-            max_retries=self._max_retries,
-            retry_backoff_seconds=self._retry_backoff_seconds,
-        )
-
-        blocks = data.get("content") or []
-        content = "".join(
-            str(b.get("text", ""))
-            for b in blocks
-            if isinstance(b, dict) and b.get("type") == "text"
-        ).strip()
-        usage = data.get("usage") or {}
-        prompt_tokens = int(
-            usage.get("input_tokens") or sum(estimate_tokens(m.content) for m in messages)
-        )
-        completion_tokens = int(usage.get("output_tokens") or estimate_tokens(content))
-        return LLMResponse(
-            content=content,
-            prompt_tokens=prompt_tokens,
-            completion_tokens=completion_tokens,
-            model=self._model,
+        cleaned_url = base_url.rstrip("/")
+        if chat_model is None:
+            anthropic_base = cleaned_url.removesuffix("/v1")
+            chat_model = ChatAnthropic(
+                model=model,
+                anthropic_api_key=api_key,
+                anthropic_api_url=anthropic_base,
+                default_request_timeout=timeout_seconds,
+                max_retries=0,
+                http_client=_build_anthropic_http_client(client),
+            )
+        super().__init__(
             provider="anthropic",
-            latency_ms=latency_ms,
-            retries=retries,
-            model_version=str(data.get("model") or self._model),
-            finish_reason=str(data["stop_reason"]) if data.get("stop_reason") else None,
+            model=model,
+            chat_model=chat_model,
+            base_url=cleaned_url,
+            max_retries=max_retries,
+            retry_backoff_seconds=retry_backoff_seconds,
         )
 
-
-_CITATION_LINE_RE = re.compile(r"\[([^\[\]]+@[^\[\]]+:[^\[\]]+#L\d+-L\d+)\]")
+    def _prepare_model_and_kwargs(
+        self,
+        *,
+        max_tokens: int,
+        temperature: float,
+        json_mode: bool,
+    ) -> tuple[BaseChatModel, dict[str, Any]]:
+        del json_mode  # Anthropic uses prompt instructions without a separate JSON flag.
+        if isinstance(self._chat_model, ChatAnthropic):
+            return self._chat_model, {"max_tokens": max_tokens, "temperature": temperature}
+        return self._chat_model, {}
 
 
 class DeterministicLLMAdapter:
